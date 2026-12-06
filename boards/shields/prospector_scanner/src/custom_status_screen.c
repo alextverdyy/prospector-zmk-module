@@ -35,6 +35,7 @@
 #include "events/swipe_gesture_event.h"
 #include "fonts.h"  /* NerdFont declarations */
 #include "fonts_carrefinho.h"  /* DINishExpanded_Light_36 */
+#include "keymap_overlay_data.h"  /* Prospector Modo B 38-key layout table */
 #include "touch_handler.h"  /* For LVGL input device registration */
 #include "brightness_control.h"  /* For auto brightness sensor control */
 #include "display_settings.h"   /* NVS persistence for display settings */
@@ -149,19 +150,12 @@ static struct {
 #define ZMK_MOD_FLAG_RGUI    (1 << 7)
 
 /* Font declarations */
+LV_FONT_DECLARE(lv_font_montserrat_10);
 LV_FONT_DECLARE(lv_font_montserrat_12);
 LV_FONT_DECLARE(lv_font_montserrat_16);
 LV_FONT_DECLARE(lv_font_montserrat_28);
 LV_FONT_DECLARE(lv_font_unscii_8);
 LV_FONT_DECLARE(lv_font_unscii_16);
-
-/* NerdFont modifier symbols - From YADS project (MIT License) */
-static const char *mod_symbols[4] = {
-    "\xf3\xb0\x98\xb4",  /* 󰘴 Control (U+F0634) */
-    "\xf3\xb0\x98\xb6",  /* 󰘶 Shift (U+F0636) */
-    "\xf3\xb0\x98\xb5",  /* 󰘵 Alt (U+F0635) */
-    "\xf3\xb0\x98\xb3"   /* 󰘳 GUI/Win/Cmd (U+F0633) */
-};
 
 /* ========== Cached data (updated by scanner, preserved across screen transitions) ========== */
 static int active_layer = 0;
@@ -171,7 +165,6 @@ static int battery_values[MAX_KB_BATTERIES] = {0, 0, 0, 0};  /* Up to 4 keyboard
 static int active_battery_count = 0;  /* How many batteries are active (>0) */
 static int scanner_battery = 0;
 static int8_t rssi = -100;  /* Default: very weak signal */
-static float rate_hz = -1.0f;  /* Negative = not yet received, will show as "-.--Hz" */
 static int ble_profile = 0;
 static bool usb_ready = false;
 static bool ble_connected = false;
@@ -184,14 +177,12 @@ static uint8_t cached_modifiers = 0;
  * Prevents LVGL internal memory allocation churn that causes
  * memory pool fragmentation over hours of continuous operation.
  * Each buffer persists for program lifetime - safe for LVGL static text. */
-static char stbuf_rssi[16] = "?";
-static char stbuf_rate[16] = "-.--Hz";
-static char stbuf_wpm[8] = "0";
+static char stbuf_rssi[16] = "--dBm";
+static char stbuf_wpm[8] = "0w";
 static char stbuf_layer_name[8] = "---";
 static char stbuf_scanner_bat[8] = "?";
-static char stbuf_kb_bat[MAX_KB_BATTERIES][16] = {"0", "0", "0", "0"};
+static char stbuf_kb_bat[MAX_KB_BATTERIES][16] = {"L --", "R --", "", ""};
 static char stbuf_transport[48] = "";
-static char stbuf_modifier[64] = "";
 
 /* ========== PWM Backlight Control ========== */
 #if DT_HAS_COMPAT_STATUS_OKAY(pwm_leds)
@@ -223,6 +214,10 @@ static void set_pwm_brightness(uint8_t brightness) {
 
 /* ========== Widget references (NO CONTAINERS) ========== */
 
+/* Top & bottom dividers */
+static lv_obj_t *top_divider = NULL;
+static lv_obj_t *bottom_divider = NULL;
+
 /* Device name */
 static lv_obj_t *device_name_label = NULL;
 
@@ -231,45 +226,32 @@ static lv_obj_t *scanner_bat_icon = NULL;
 static lv_obj_t *scanner_bat_pct = NULL;
 
 /* WPM */
-static lv_obj_t *wpm_title_label = NULL;
 static lv_obj_t *wpm_value_label = NULL;
 
 /* Connection status */
 static lv_obj_t *transport_label = NULL;
-static lv_obj_t *ble_profile_label = NULL;
 
 /* Layer - Name + Indicator Dots */
 static lv_obj_t *layer_name_label = NULL;
 static lv_obj_t *layer_dots[10] = {NULL};
 static int layer_dot_count = 0;
-static int last_active_layer = -1;             /* Track previous layer for animations */
 
-/* Modifier - placeholder for now (no NerdFont in ZMK test) */
-static lv_obj_t *modifier_label = NULL;
+/* Modo B Live Keymap Grid (38-key Totem) */
+static lv_obj_t *km_key_boxes[KM_KEY_COUNT] = {NULL};
+static lv_obj_t *km_key_labels[KM_KEY_COUNT] = {NULL};
+static int last_grid_layer = -1;
+static uint8_t last_grid_mods = 0xFF;
+static bool last_grid_scanning = true;
 
-/* Keyboard battery - array for up to 4 batteries */
-static lv_obj_t *kb_bat_bar[MAX_KB_BATTERIES] = {NULL};      /* Battery bars (connected) */
-static lv_obj_t *kb_bat_pct[MAX_KB_BATTERIES] = {NULL};      /* Percentage labels */
-static lv_obj_t *kb_bat_name[MAX_KB_BATTERIES] = {NULL};     /* Name labels (L, R, Aux, A1, A2) */
-static lv_obj_t *kb_bat_nc_bar[MAX_KB_BATTERIES] = {NULL};   /* Disconnected state bars */
-static lv_obj_t *kb_bat_nc_label[MAX_KB_BATTERIES] = {NULL}; /* Disconnected state × symbols */
+/* Bottom modifier badges (C, A, G, S) */
+static lv_obj_t *mod_badges[4] = {NULL};
 
-/* Battery name labels based on count:
- * 1: (no label)
- * 2: "L", "R"
- * 3: "L", "R", "Aux"
- * 4: "L", "R", "A1", "A2"
- */
-static const char *battery_names_2[] = {"L", "R", NULL, NULL};
-static const char *battery_names_3[] = {"L", "R", "Aux", NULL};
-static const char *battery_names_4[] = {"L", "R", "A1", "A2"};
+/* Keyboard battery - compact bottom bar slots */
+static lv_obj_t *kb_bat_bar[MAX_KB_BATTERIES] = {NULL};
+static lv_obj_t *kb_bat_pct[MAX_KB_BATTERIES] = {NULL};
 
 /* Signal status */
-static lv_obj_t *channel_label = NULL;
-static lv_obj_t *rx_title_label = NULL;
-static lv_obj_t *rssi_bar = NULL;
 static lv_obj_t *rssi_label = NULL;
-static lv_obj_t *rate_label = NULL;
 
 /* ========== Display Settings Screen Widgets (NO CONTAINER) ========== */
 static lv_obj_t *ds_title_label = NULL;
@@ -316,10 +298,14 @@ static void load_display_settings(void) {
     }
 }
 
-/* Forward declarations for layer display helpers */
+/* Forward declarations for Modo B main screen helpers */
 static void create_layer_name_widgets(lv_obj_t *parent);
 static void destroy_layer_name_widgets(void);
 static void update_layer_name_widgets(int layer, const char *layer_name, bool animate);
+static void create_keymap_grid(lv_obj_t *parent);
+static void destroy_keymap_grid(void);
+static void update_keymap_grid(int layer, uint8_t mods, bool is_scanning);
+static void create_main_screen_widgets_on(lv_obj_t *parent);
 
 /* UI interaction flag - prevents swipe during slider drag */
 static bool ui_interaction_active = false;
@@ -402,16 +388,16 @@ __attribute__((weak)) void scanner_set_runtime_channel(uint8_t channel) {
 
 static lv_color_t get_layer_color(int layer) {
     switch (layer) {
-        case 0: return lv_color_make(0xFF, 0x9B, 0x9B);
-        case 1: return lv_color_make(0xFF, 0xD9, 0x3D);
-        case 2: return lv_color_make(0x6B, 0xCF, 0x7F);
-        case 3: return lv_color_make(0x4D, 0x96, 0xFF);
-        case 4: return lv_color_make(0xB1, 0x9C, 0xD9);
-        case 5: return lv_color_make(0xFF, 0x6B, 0x9D);
-        case 6: return lv_color_make(0xFF, 0x9F, 0x43);
-        case 7: return lv_color_make(0x87, 0xCE, 0xEB);
-        case 8: return lv_color_make(0xF0, 0xE6, 0x8C);
-        case 9: return lv_color_make(0xDD, 0xA0, 0xDD);
+        case 0: return lv_color_hex(0x7DD3FC);  /* BASE */
+        case 1: return lv_color_hex(0x6BCF7F);  /* NAV */
+        case 2: return lv_color_hex(0xB19CD9);  /* FN */
+        case 3: return lv_color_hex(0xFFD93D);  /* NUM */
+        case 4: return lv_color_hex(0xFF9F43);  /* SYM */
+        case 5: return lv_color_hex(0xFF6B9D);  /* MOUS */
+        case 6: return lv_color_hex(0xFF5252);  /* SYS */
+        case 7: return lv_color_hex(0x87CEEB);
+        case 8: return lv_color_hex(0xF0E68C);
+        case 9: return lv_color_hex(0xDDA0DD);
         default: return lv_color_white();
     }
 }
@@ -438,26 +424,6 @@ static const char* get_battery_icon(int level) {
     else if (level >= 40) return LV_SYMBOL_BATTERY_2;
     else if (level >= 20) return LV_SYMBOL_BATTERY_1;
     else return LV_SYMBOL_BATTERY_EMPTY;
-}
-
-static uint8_t rssi_to_bars(int8_t rssi_val) {
-    if (rssi_val >= -50) return 5;
-    if (rssi_val >= -60) return 4;
-    if (rssi_val >= -70) return 3;
-    if (rssi_val >= -80) return 2;
-    if (rssi_val >= -90) return 1;
-    return 0;
-}
-
-static lv_color_t get_rssi_color(uint8_t bars) {
-    switch (bars) {
-        case 5: return lv_color_make(0xC0, 0xC0, 0xC0);
-        case 4: return lv_color_make(0xA0, 0xA0, 0xA0);
-        case 3: return lv_color_make(0x80, 0x80, 0x80);
-        case 2: return lv_color_make(0x60, 0x60, 0x60);
-        case 1: return lv_color_make(0x40, 0x40, 0x40);
-        default: return lv_color_make(0x20, 0x20, 0x20);
-    }
 }
 
 /* ========== Pending Update Timer Callback (runs in main thread) ========== */
@@ -577,34 +543,13 @@ static void pending_update_timer_cb(lv_timer_t *timer) {
     }
 
     /* Check for pending signal update (separate from main data, updates at 1Hz) */
-    /* Read globals directly and update display inline (avoid ALL float function params) */
     if (scanner_is_signal_pending()) {
         int8_t sig_rssi = scanner_signal_rssi;
-        int32_t sig_rate_x100 = scanner_signal_rate_x100;
-
-        /* Update signal display INLINE (no function call with float param) */
         rssi = sig_rssi;
-        rate_hz = (float)sig_rate_x100 / 100.0f;
 
-        uint8_t bars = rssi_to_bars(sig_rssi);
-        if (rssi_bar) {
-            lv_bar_set_value(rssi_bar, bars, LV_ANIM_OFF);
-            lv_obj_set_style_bg_color(rssi_bar, get_rssi_color(bars), LV_PART_INDICATOR);
-        }
         if (rssi_label) {
             snprintf(stbuf_rssi, sizeof(stbuf_rssi), "%ddBm", sig_rssi);
             lv_label_set_text_static(rssi_label, stbuf_rssi);
-        }
-        if (rate_label) {
-            if (sig_rate_x100 < 0) {
-                snprintf(stbuf_rate, sizeof(stbuf_rate), "-.--Hz");
-            } else {
-                /* Display from integer directly: rate_x100 / 100 . rate_x100 % 100 */
-                int whole = sig_rate_x100 / 100;
-                int frac = (sig_rate_x100 % 100) / 10;  /* One decimal place */
-                snprintf(stbuf_rate, sizeof(stbuf_rate), "%d.%dHz", whole, frac);
-            }
-            lv_label_set_text_static(rate_label, stbuf_rate);
         }
     }
 
@@ -634,217 +579,12 @@ lv_obj_t *zmk_display_status_screen(void) {
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
     LOG_INF("[INIT] main_screen created");
 
-    /* ===== 1. Device Name (TOP_MID, y=25) ===== */
-    LOG_INF("[INIT] Creating device name...");
-    device_name_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(device_name_label, &lv_font_unscii_16, 0);
-    lv_obj_set_style_text_color(device_name_label, lv_color_white(), 0);
-    lv_label_set_text(device_name_label, "Scanning...");
-    lv_obj_align(device_name_label, LV_ALIGN_TOP_MID, 0, 25);
-    LOG_INF("[INIT] device name created");
-
-    /* ===== 2. Scanner Battery (TOP_RIGHT area) ===== */
-    /* Shows scanner device's own battery level */
-    LOG_INF("[INIT] Creating scanner battery...");
-    scanner_bat_icon = lv_label_create(screen);
-    lv_obj_set_style_text_font(scanner_bat_icon, &lv_font_montserrat_12, 0);
-    lv_obj_set_pos(scanner_bat_icon, 216, 4);  /* 4px right */
-    lv_label_set_text(scanner_bat_icon, LV_SYMBOL_BATTERY_3);  /* Initial: 3/4 battery */
-    lv_obj_set_style_text_color(scanner_bat_icon, lv_color_hex(0x7FFF00), 0);  /* Lime green */
-
-    scanner_bat_pct = lv_label_create(screen);
-    lv_obj_set_style_text_font(scanner_bat_pct, &lv_font_unscii_8, 0);
-    lv_obj_set_pos(scanner_bat_pct, 238, 7);  /* 2px up */
-    lv_label_set_text(scanner_bat_pct, "?");  /* Unknown until battery read */
-    lv_obj_set_style_text_color(scanner_bat_pct, lv_color_hex(0x7FFF00), 0);
-
-    /* Hide battery widget if disabled */
-    if (!ds_battery_visible) {
-        lv_obj_set_style_opa(scanner_bat_icon, 0, 0);
-        lv_obj_set_style_opa(scanner_bat_pct, 0, 0);
-    }
-    LOG_INF("[INIT] scanner battery created (visible=%d)", ds_battery_visible);
-
-    /* ===== 3. WPM Widget (TOP_LEFT, centered under title) ===== */
-    LOG_INF("[INIT] Creating WPM...");
-    wpm_title_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(wpm_title_label, &lv_font_unscii_8, 0);
-    lv_obj_set_style_text_color(wpm_title_label, lv_color_make(0xA0, 0xA0, 0xA0), 0);
-    lv_label_set_text(wpm_title_label, "WPM");
-    lv_obj_set_pos(wpm_title_label, 20, 53);  /* 3px down */
-
-    wpm_value_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(wpm_value_label, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(wpm_value_label, lv_color_white(), 0);
-    lv_obj_set_width(wpm_value_label, 48);  /* Fixed width for centering */
-    lv_obj_set_style_text_align(wpm_value_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(wpm_value_label, "0");
-    lv_obj_set_pos(wpm_value_label, 8, 66);  /* 3px down */
-    LOG_INF("[INIT] WPM created");
-
-    /* ===== 4. Connection Status (TOP_RIGHT) ===== */
-    LOG_INF("[INIT] Creating connection status...");
-    transport_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(transport_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(transport_label, lv_color_white(), 0);
-    lv_obj_set_style_text_align(transport_label, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_label_set_recolor(transport_label, true);
-    lv_obj_align(transport_label, LV_ALIGN_TOP_RIGHT, -10, 53);
-
-    /* Initial state: BLE with profile on new line */
-    lv_label_set_text(transport_label, "#ffffff BLE#\n#ffffff 0#");
-
-    /* Profile label kept but hidden (integrated into transport_label) */
-    ble_profile_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(ble_profile_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(ble_profile_label, lv_color_white(), 0);
-    lv_label_set_text(ble_profile_label, "");  /* Hidden - integrated */
-    lv_obj_align(ble_profile_label, LV_ALIGN_TOP_RIGHT, -8, 78);
-    LOG_INF("[INIT] connection status created");
-
-    /* ===== 5. Layer Widget (CENTER area, y=80-133) ===== */
-    LOG_INF("[INIT] Creating layer widget...");
-    create_layer_name_widgets(screen);
+    /* Create Modo B live keymap main screen */
+    create_main_screen_widgets_on(screen);
+    last_grid_layer = -1;
+    last_grid_mods = 0xFF;
+    last_grid_scanning = true;
     update_layer_name_widgets(active_layer, cached_layer_name, false);
-    LOG_INF("[INIT] layer widget created");
-
-    /* ===== 6. Modifier Widget (CENTER, y=145) - NerdFont icons ===== */
-    LOG_INF("[INIT] Creating modifier widget with NerdFont...");
-    modifier_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(modifier_label, &NerdFonts_Regular_40, 0);
-    lv_obj_set_style_text_color(modifier_label, lv_color_white(), 0);
-    lv_obj_set_style_text_letter_space(modifier_label, 10, 0);  /* Space between icons */
-    lv_label_set_text(modifier_label, "");  /* Empty initially */
-    lv_obj_align(modifier_label, LV_ALIGN_TOP_MID, 0, 145);
-    LOG_INF("[INIT] modifier widget created");
-
-    /* ===== 7. Keyboard Battery (dynamic layout for 1-4 batteries) ===== */
-    LOG_INF("[INIT] Creating keyboard battery widgets...");
-
-    /* Position constants - configurable for different battery counts */
-    #define KB_BAR_HEIGHT      4
-    #define KB_BAR_Y_OFFSET    -33    /* Distance from bottom */
-    #define KB_PCT_Y_OFFSET    -42    /* Percentage label above bar */
-    #define KB_NAME_X_OFFSET   0      /* Name label right edge aligns with bar left edge */
-
-    /* Layout for different battery counts (bar width and positions) */
-    /* 1 battery: centered, width 165 (1.5x of 110) */
-    /* 2 batteries: L/R side by side, width 110 each */
-    /* 3 batteries: width 70 each, spread across */
-    /* 4 batteries: width 52 each, spread across */
-    #define KB_BAR_WIDTH_1     165
-    #define KB_BAR_WIDTH_2     110
-    #define KB_BAR_WIDTH_3     70
-    #define KB_BAR_WIDTH_4     52
-
-    /* X offsets for each layout (from center) */
-    static const int16_t kb_x_offsets_1[] = {0};
-    static const int16_t kb_x_offsets_2[] = {-70, 70};
-    static const int16_t kb_x_offsets_3[] = {-90, 0, 90};
-    static const int16_t kb_x_offsets_4[] = {-100, -35, 35, 100};
-
-    /* Create all 4 battery slot widgets (initially hidden) */
-    for (int i = 0; i < MAX_KB_BATTERIES; i++) {
-        /* Default to 2-battery layout initially */
-        int16_t bar_width = KB_BAR_WIDTH_2;
-        int16_t x_offset = (i < 2) ? kb_x_offsets_2[i] : 0;
-
-        /* Connected state bar */
-        kb_bat_bar[i] = lv_bar_create(screen);
-        lv_obj_set_size(kb_bat_bar[i], bar_width, KB_BAR_HEIGHT);
-        lv_obj_align(kb_bat_bar[i], LV_ALIGN_BOTTOM_MID, x_offset, KB_BAR_Y_OFFSET);
-        lv_bar_set_range(kb_bat_bar[i], 0, 100);
-        lv_bar_set_value(kb_bat_bar[i], 0, LV_ANIM_OFF);
-        lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x202020), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(kb_bat_bar[i], 255, LV_PART_MAIN);
-        lv_obj_set_style_radius(kb_bat_bar[i], 1, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x909090), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_opa(kb_bat_bar[i], 255, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_grad_color(kb_bat_bar[i], lv_color_hex(0xf0f0f0), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_grad_dir(kb_bat_bar[i], LV_GRAD_DIR_HOR, LV_PART_INDICATOR);
-        lv_obj_set_style_radius(kb_bat_bar[i], 1, LV_PART_INDICATOR);
-        lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_MAIN);
-        lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_INDICATOR);
-
-        /* Percentage label (above bar, centered) */
-        kb_bat_pct[i] = lv_label_create(screen);
-        lv_obj_set_style_text_font(kb_bat_pct[i], &lv_font_montserrat_12, 0);
-        lv_obj_set_style_text_color(kb_bat_pct[i], lv_color_white(), 0);
-        lv_obj_align(kb_bat_pct[i], LV_ALIGN_BOTTOM_MID, x_offset, KB_PCT_Y_OFFSET);
-        lv_label_set_text(kb_bat_pct[i], "0");
-        lv_obj_set_style_opa(kb_bat_pct[i], 0, 0);
-
-        /* Name label (left of bar, same height as percentage) */
-        kb_bat_name[i] = lv_label_create(screen);
-        lv_obj_set_style_text_font(kb_bat_name[i], &lv_font_montserrat_12, 0);
-        lv_obj_set_style_text_color(kb_bat_name[i], lv_color_hex(0x808080), 0);
-        lv_obj_align(kb_bat_name[i], LV_ALIGN_BOTTOM_MID, x_offset - bar_width/2 + KB_NAME_X_OFFSET, KB_PCT_Y_OFFSET);
-        lv_obj_set_style_text_align(kb_bat_name[i], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_label_set_text(kb_bat_name[i], "");
-        lv_obj_set_style_opa(kb_bat_name[i], 0, 0);
-
-        /* Disconnected state bar */
-        kb_bat_nc_bar[i] = lv_obj_create(screen);
-        lv_obj_set_size(kb_bat_nc_bar[i], bar_width, KB_BAR_HEIGHT);
-        lv_obj_align(kb_bat_nc_bar[i], LV_ALIGN_BOTTOM_MID, x_offset, KB_BAR_Y_OFFSET);
-        lv_obj_set_style_bg_color(kb_bat_nc_bar[i], lv_color_hex(0x9e2121), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(kb_bat_nc_bar[i], 255, LV_PART_MAIN);
-        lv_obj_set_style_radius(kb_bat_nc_bar[i], 1, LV_PART_MAIN);
-        lv_obj_set_style_border_width(kb_bat_nc_bar[i], 0, 0);
-        lv_obj_set_style_pad_all(kb_bat_nc_bar[i], 0, 0);
-        /* Initially hide slots 2 and 3 (only show first 2 by default) */
-        lv_obj_set_style_opa(kb_bat_nc_bar[i], (i < 2) ? 255 : 0, 0);
-
-        /* Disconnected state label (× symbol) */
-        kb_bat_nc_label[i] = lv_label_create(screen);
-        lv_obj_set_style_text_font(kb_bat_nc_label[i], &lv_font_montserrat_12, 0);
-        lv_obj_set_style_text_color(kb_bat_nc_label[i], lv_color_hex(0xe63030), 0);
-        lv_obj_align(kb_bat_nc_label[i], LV_ALIGN_BOTTOM_MID, x_offset, KB_PCT_Y_OFFSET);
-        lv_label_set_text(kb_bat_nc_label[i], LV_SYMBOL_CLOSE);
-        lv_obj_set_style_opa(kb_bat_nc_label[i], (i < 2) ? 255 : 0, 0);
-    }
-
-    LOG_INF("[INIT] keyboard battery widgets created (4 slots)");
-
-    /* ===== 8. Signal Status (BOTTOM, y=220) ===== */
-    LOG_INF("[INIT] Creating signal status...");
-
-    channel_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(channel_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(channel_label, lv_color_make(0x80, 0x80, 0x80), 0);
-    lv_label_set_text(channel_label, "Ch:0");
-    lv_obj_set_pos(channel_label, 62, 219);  /* 5px down, 5px left */
-
-    rx_title_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(rx_title_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(rx_title_label, lv_color_make(0x80, 0x80, 0x80), 0);
-    lv_label_set_text(rx_title_label, "RX:");
-    lv_obj_set_pos(rx_title_label, 102, 219);  /* 5px down, 5px left */
-
-    rssi_bar = lv_bar_create(screen);
-    lv_obj_set_size(rssi_bar, 30, 8);
-    lv_obj_set_pos(rssi_bar, 130, 223);  /* RX indicator position */
-    lv_bar_set_range(rssi_bar, 0, 5);
-    lv_bar_set_value(rssi_bar, 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(rssi_bar, lv_color_make(0x20, 0x20, 0x20), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(rssi_bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(rssi_bar, get_rssi_color(0), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(rssi_bar, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(rssi_bar, 2, LV_PART_MAIN);
-    lv_obj_set_style_radius(rssi_bar, 2, LV_PART_INDICATOR);
-
-    rssi_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(rssi_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(rssi_label, lv_color_make(0xA0, 0xA0, 0xA0), 0);
-    lv_label_set_text(rssi_label, "0dBm");
-    lv_obj_set_pos(rssi_label, 167, 219);  /* 5px down, 5px left */
-
-    rate_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(rate_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(rate_label, lv_color_make(0xA0, 0xA0, 0xA0), 0);
-    lv_label_set_text(rate_label, "0.0Hz");
-    lv_obj_set_pos(rate_label, 222, 219);  /* 5px down, 5px left */
-    LOG_INF("[INIT] signal status created");
 
     LOG_INF("=============================================");
     LOG_INF("=== Full Widget Test Complete ===");
@@ -956,40 +696,6 @@ void display_update_scanner_battery(int level) {
     }
 }
 
-/* Animation callback for pulse highlight effect.
- *
- * Deliberately NOT a transform (scale/rotate). With LV_USE_MATRIX off,
- * any transformed object forces LVGL to render it through a separate
- * layer whose buffer (4-7KB, contiguous) comes from the 32/64KB LVGL
- * pool on EVERY frame. Once the pool is fragmented that allocation fails
- * and, with LV_USE_OS=0, lv_refr's draw_buf_flush() spins forever in
- * lv_draw_dispatch_wait_for_request() - the display thread never returns
- * and the last frame stays on the LCD. A text-opacity pulse is drawn
- * in-place with no layer, so this failure mode cannot occur. */
-static void layer_pulse_anim_cb(void *var, int32_t value) {
-    /* value goes 0 -> 100 -> 0: dip the text to ~50% and back */
-    lv_obj_t *label = (lv_obj_t *)var;
-    lv_opa_t opa = (lv_opa_t)(LV_OPA_COVER - (value * 128) / 100);
-    lv_obj_set_style_text_opa(label, opa, 0);
-}
-
-/* Start pulse animation on active layer label */
-static void start_layer_pulse_anim(lv_obj_t *obj) {
-    if (!obj) return;
-    lv_anim_del(obj, layer_pulse_anim_cb);
-    lv_obj_set_style_text_opa(obj, LV_OPA_COVER, 0);
-
-    lv_anim_t anim;
-    lv_anim_init(&anim);
-    lv_anim_set_var(&anim, obj);
-    lv_anim_set_exec_cb(&anim, layer_pulse_anim_cb);
-    lv_anim_set_values(&anim, 0, 100);  /* opacity dip 0% -> 100% of effect */
-    lv_anim_set_time(&anim, 100);  /* 100ms dip */
-    lv_anim_set_playback_time(&anim, 100);  /* 100ms restore */
-    lv_anim_set_path_cb(&anim, lv_anim_path_ease_in_out);
-    lv_anim_start(&anim);
-}
-
 /* Format 4-char layer name from BLE payload into uppercase display string */
 static void format_layer_name(int layer, const char *layer_name, char *out, size_t out_size) {
     if (!out || out_size == 0) return;
@@ -1014,15 +720,14 @@ static void format_layer_name(int layer, const char *layer_name, char *out, size
     }
 }
 
-/* Create layer name label and circular indicator dots */
+/* Top bar: compact layer name + circular indicator dots */
 static void create_layer_name_widgets(lv_obj_t *parent) {
     layer_name_label = lv_label_create(parent);
-    lv_obj_set_style_text_font(layer_name_label, &DINishExpanded_Light_36, 0);
+    lv_obj_set_style_text_font(layer_name_label, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(layer_name_label, get_layer_color(0), 0);
     lv_obj_set_style_text_opa(layer_name_label, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_align(layer_name_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text_static(layer_name_label, stbuf_layer_name);
-    lv_obj_align(layer_name_label, LV_ALIGN_TOP_MID, 0, 80);
+    lv_obj_set_pos(layer_name_label, 6, 4);
 
     int num_layers = ds_max_layers;
     if (num_layers < 1) num_layers = 1;
@@ -1042,10 +747,8 @@ static void create_layer_name_widgets(lv_obj_t *parent) {
     }
 }
 
-/* Destroy layer name label and indicator dots */
 static void destroy_layer_name_widgets(void) {
     if (layer_name_label) {
-        lv_anim_del(layer_name_label, NULL);
         lv_obj_del(layer_name_label);
         layer_name_label = NULL;
     }
@@ -1058,13 +761,166 @@ static void destroy_layer_name_widgets(void) {
     layer_dot_count = 0;
 }
 
-/* Update layer name text, color, and indicator dots */
-static void update_layer_name_widgets(int layer, const char *layer_name, bool animate) {
-    char prev_text[8];
-    strncpy(prev_text, stbuf_layer_name, sizeof(prev_text) - 1);
-    prev_text[sizeof(prev_text) - 1] = '\0';
+/* Totem 38-key screen geometry for 280x240 landscape */
+static const struct {
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
+} km_key_geom[KM_KEY_COUNT] = {
+    /* Row 0 Left (0..4) */
+    { 18, 31, 23, 38 }, { 42, 31, 23, 38 }, { 66, 31, 23, 38 }, { 90, 31, 23, 38 }, { 114, 31, 23, 38 },
+    /* Row 0 Right (5..9) */
+    { 143, 31, 23, 38 }, { 167, 31, 23, 38 }, { 191, 31, 23, 38 }, { 215, 31, 23, 38 }, { 239, 31, 23, 38 },
+    /* Row 1 Left (10..14) */
+    { 18, 73, 23, 38 }, { 42, 73, 23, 38 }, { 66, 73, 23, 38 }, { 90, 73, 23, 38 }, { 114, 73, 23, 38 },
+    /* Row 1 Right (15..19) */
+    { 143, 73, 23, 38 }, { 167, 73, 23, 38 }, { 191, 73, 23, 38 }, { 215, 73, 23, 38 }, { 239, 73, 23, 38 },
+    /* Row 2 Outer Left (20) + Left (21..25) */
+    { 1, 115, 16, 38 },
+    { 18, 115, 23, 38 }, { 42, 115, 23, 38 }, { 66, 115, 23, 38 }, { 90, 115, 23, 38 }, { 114, 115, 23, 38 },
+    /* Row 2 Right (26..30) + Outer Right (31) */
+    { 143, 115, 23, 38 }, { 167, 115, 23, 38 }, { 191, 115, 23, 38 }, { 215, 115, 23, 38 }, { 239, 115, 23, 38 },
+    { 263, 115, 16, 38 },
+    /* Row 3 Thumbs Left (32..34) & Right (35..37) */
+    { 29, 158, 34, 36 }, { 66, 158, 34, 36 }, { 103, 158, 34, 36 },
+    { 143, 158, 34, 36 }, { 180, 158, 34, 36 }, { 217, 158, 34, 36 },
+};
 
-    format_layer_name(layer, layer_name, stbuf_layer_name, sizeof(stbuf_layer_name));
+static void create_keymap_grid(lv_obj_t *parent) {
+    for (int i = 0; i < KM_KEY_COUNT; i++) {
+        lv_obj_t *box = lv_obj_create(parent);
+        lv_obj_remove_style_all(box);
+        lv_obj_set_size(box, km_key_geom[i].w, km_key_geom[i].h);
+        lv_obj_set_pos(box, km_key_geom[i].x, km_key_geom[i].y);
+        lv_obj_set_style_radius(box, 4, 0);
+        lv_obj_set_style_border_width(box, 1, 0);
+        lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_opa(box, LV_OPA_COVER, 0);
+        lv_obj_set_style_pad_all(box, 0, 0);
+        lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *lbl = lv_label_create(box);
+        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_line_space(lbl, -1, 0);
+        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text_static(lbl, "");
+        lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
+
+        km_key_boxes[i] = box;
+        km_key_labels[i] = lbl;
+    }
+    last_grid_layer = -1;
+    last_grid_mods = 0xFF;
+    last_grid_scanning = true;
+}
+
+static void destroy_keymap_grid(void) {
+    for (int i = 0; i < KM_KEY_COUNT; i++) {
+        if (km_key_boxes[i]) {
+            lv_obj_del(km_key_boxes[i]);
+            km_key_boxes[i] = NULL;
+            km_key_labels[i] = NULL;
+        }
+    }
+    last_grid_layer = -1;
+    last_grid_mods = 0xFF;
+}
+
+static uint8_t normalize_mod_bits(uint8_t mods) {
+    uint8_t bits = 0;
+    if (mods & (ZMK_MOD_FLAG_LCTL | ZMK_MOD_FLAG_RCTL)) bits |= KM_MOD_CTL;
+    if (mods & (ZMK_MOD_FLAG_LALT | ZMK_MOD_FLAG_RALT)) bits |= KM_MOD_ALT;
+    if (mods & (ZMK_MOD_FLAG_LGUI | ZMK_MOD_FLAG_RGUI)) bits |= KM_MOD_GUI;
+    if (mods & (ZMK_MOD_FLAG_LSFT | ZMK_MOD_FLAG_RSFT)) bits |= KM_MOD_SHF;
+    return bits;
+}
+
+static void update_keymap_grid(int layer, uint8_t mods, bool is_scanning) {
+    if (current_screen != SCREEN_MAIN || !km_key_boxes[0]) {
+        return;
+    }
+
+    int grid_layer = (layer >= 0 && layer < KM_LAYER_COUNT) ? layer : 0;
+    uint8_t mod_bits = is_scanning ? 0 : normalize_mod_bits(mods);
+
+    if (grid_layer == last_grid_layer && mod_bits == last_grid_mods && is_scanning == last_grid_scanning) {
+        return;
+    }
+    last_grid_layer = grid_layer;
+    last_grid_mods = mod_bits;
+    last_grid_scanning = is_scanning;
+
+    lv_color_t layer_accent = get_layer_color(grid_layer);
+
+    for (int i = 0; i < KM_KEY_COUNT; i++) {
+        lv_obj_t *box = km_key_boxes[i];
+        lv_obj_t *lbl = km_key_labels[i];
+        if (!box || !lbl) continue;
+
+        const struct km_key_entry *entry = &km_layers[grid_layer][i];
+        lv_label_set_text_static(lbl, entry->label);
+        lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
+
+        lv_color_t bg;
+        lv_color_t border;
+        lv_color_t fg;
+
+        if (is_scanning) {
+            bg = lv_color_hex(0x0D0F14);
+            border = lv_color_hex(0x1F2430);
+            fg = lv_color_hex(0x64748B);
+        } else if ((entry->mod_mask & mod_bits) != 0) {
+            bg = lv_color_hex(0x0369A1);
+            border = lv_color_hex(0x38BDF8);
+            fg = lv_color_white();
+        } else {
+            switch (entry->kind) {
+                case KM_TRANS:
+                    bg = lv_color_hex(0x090B0E);
+                    border = lv_color_hex(0x1B1F27);
+                    fg = lv_color_hex(0x475569);
+                    break;
+                case KM_MOD:
+                    bg = lv_color_hex(0x141926);
+                    border = lv_color_hex(0x334155);
+                    fg = lv_color_hex(0x93C5FD);
+                    break;
+                case KM_LAYER:
+                    bg = lv_color_hex(0x181A24);
+                    border = (grid_layer == 0) ? lv_color_hex(0x4B5563) : layer_accent;
+                    fg = lv_color_hex(0xFDE68A);
+                    break;
+                case KM_ACTION:
+                    bg = lv_color_hex(0x161E1D);
+                    border = lv_color_hex(0x2D4742);
+                    fg = lv_color_hex(0xA7F3D0);
+                    break;
+                case KM_NORMAL:
+                default:
+                    bg = lv_color_hex(0x12151C);
+                    border = lv_color_hex(0x2B3242);
+                    fg = lv_color_hex(0xE5E7EB);
+                    break;
+            }
+        }
+
+        lv_obj_set_style_bg_color(box, bg, 0);
+        lv_obj_set_style_border_color(box, border, 0);
+        lv_obj_set_style_text_color(lbl, fg, 0);
+    }
+}
+
+/* Update top-bar layer name, indicator dots, and Modo B keymap grid */
+static void update_layer_name_widgets(int layer, const char *layer_name, bool animate) {
+    ARG_UNUSED(animate);
+
+    const char *src_name = layer_name;
+    if ((!src_name || src_name[0] == '\0') && layer >= 0 && layer < KM_LAYER_COUNT) {
+        src_name = km_layer_names[layer];
+    }
+
+    format_layer_name(layer, src_name, stbuf_layer_name, sizeof(stbuf_layer_name));
     strncpy(cached_layer_name, stbuf_layer_name, sizeof(cached_layer_name) - 1);
     cached_layer_name[sizeof(cached_layer_name) - 1] = '\0';
 
@@ -1079,19 +935,14 @@ static void update_layer_name_widgets(int layer, const char *layer_name, bool an
 
     lv_obj_set_style_text_color(layer_name_label, active_color, 0);
     lv_label_set_text_static(layer_name_label, stbuf_layer_name);
-    lv_obj_align(layer_name_label, LV_ALIGN_TOP_MID, 0, 80);
-
-    if (animate && (last_active_layer != layer || strcmp(prev_text, stbuf_layer_name) != 0)) {
-        start_layer_pulse_anim(layer_name_label);
-    }
 
     int num_layers = ds_max_layers;
     if (num_layers < 1) num_layers = 1;
     if (num_layers > 10) num_layers = 10;
     layer_dot_count = num_layers;
 
-    int spacing = 16;
-    int first_cx = 140 - ((num_layers - 1) * spacing / 2);
+    int spacing = 10;
+    int first_cx = 72;
 
     for (int i = 0; i < 10; i++) {
         if (!layer_dots[i]) continue;
@@ -1105,17 +956,19 @@ static void update_layer_name_widgets(int layer, const char *layer_name, bool an
         int cx = first_cx + (i * spacing);
         bool is_active = (!is_placeholder && i == layer);
         if (is_active) {
-            lv_obj_set_size(layer_dots[i], 8, 8);
-            lv_obj_set_pos(layer_dots[i], cx - 4, 125);
+            lv_obj_set_size(layer_dots[i], 7, 7);
+            lv_obj_set_pos(layer_dots[i], cx - 3, 9);
             lv_obj_set_style_bg_color(layer_dots[i], active_color, 0);
             lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
         } else {
-            lv_obj_set_size(layer_dots[i], 6, 6);
-            lv_obj_set_pos(layer_dots[i], cx - 3, 126);
+            lv_obj_set_size(layer_dots[i], 5, 5);
+            lv_obj_set_pos(layer_dots[i], cx - 2, 10);
             lv_obj_set_style_bg_color(layer_dots[i], lv_color_make(55, 55, 55), 0);
             lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
         }
     }
+
+    update_keymap_grid(layer, cached_modifiers, is_placeholder);
 }
 
 void display_update_layer_with_name(int layer, const char *layer_name) {
@@ -1123,7 +976,6 @@ void display_update_layer_with_name(int layer, const char *layer_name) {
 
     active_layer = layer;
     update_layer_name_widgets(layer, layer_name, true);
-    last_active_layer = layer;
 }
 
 void display_update_layer(int layer) {
@@ -1133,7 +985,7 @@ void display_update_layer(int layer) {
 void display_update_wpm(int wpm) {
     wpm_value = wpm;  /* Cache for screen transitions */
     if (wpm_value_label) {
-        snprintf(stbuf_wpm, sizeof(stbuf_wpm), "%d", wpm);
+        snprintf(stbuf_wpm, sizeof(stbuf_wpm), "%dw", wpm);
         lv_label_set_text_static(wpm_value_label, stbuf_wpm);
     }
 }
@@ -1145,225 +997,99 @@ void display_update_connection(bool usb_rdy, bool ble_conn, bool ble_bond, int p
     ble_profile = profile;
 
     if (transport_label) {
-        /* Exclusive display: USB or BLE (not both) */
         if (usb_ready) {
-            /* USB connected - show USB only */
             snprintf(stbuf_transport, sizeof(stbuf_transport), "#ffffff USB#");
         } else {
-            /* USB not connected - show BLE with profile number on new line
-             * BLE text colors:
-             * - Green (00ff00): Connected
-             * - Blue (4A90E2): Bonded but not connected (registered profile)
-             * - White (ffffff): Not bonded (empty profile)
-             * Profile number: Always white
-             */
             const char *ble_color;
             if (ble_conn) {
-                ble_color = "00ff00";  /* Green - connected */
+                ble_color = "00ff00";
             } else if (ble_bond) {
-                ble_color = "4A90E2";  /* Blue - bonded but not connected */
+                ble_color = "4A90E2";
             } else {
-                ble_color = "ffffff";  /* White - not bonded */
+                ble_color = "ffffff";
             }
             snprintf(stbuf_transport, sizeof(stbuf_transport),
-                    "#%s BLE#\n#ffffff %d#", ble_color, profile);
+                     "#%s BLE %d#", ble_color, profile);
         }
         lv_label_set_text_static(transport_label, stbuf_transport);
-    }
-
-    /* Hide profile label - now integrated into transport_label */
-    if (ble_profile_label) {
-        lv_label_set_text_static(ble_profile_label, "");
     }
 }
 
 void display_update_modifiers(uint8_t mods) {
-    cached_modifiers = mods;  /* Cache for screen transitions */
-    if (modifier_label) {
-        int pos = 0;
-        stbuf_modifier[0] = '\0';
+    cached_modifiers = mods;
+    uint8_t mod_bits = normalize_mod_bits(mods);
+    static const uint8_t badge_bits[4] = {KM_MOD_CTL, KM_MOD_ALT, KM_MOD_GUI, KM_MOD_SHF};
 
-        /* Build NerdFont icon string - YADS style */
-        if (mods & (ZMK_MOD_FLAG_LCTL | ZMK_MOD_FLAG_RCTL)) {
-            pos += snprintf(stbuf_modifier + pos, sizeof(stbuf_modifier) - pos, "%s", mod_symbols[0]);
+    for (int i = 0; i < 4; i++) {
+        if (mod_badges[i]) {
+            lv_color_t col = (mod_bits & badge_bits[i])
+                ? lv_color_hex(0x38BDF8)
+                : lv_color_hex(0x333333);
+            lv_obj_set_style_text_color(mod_badges[i], col, 0);
         }
-        if (mods & (ZMK_MOD_FLAG_LSFT | ZMK_MOD_FLAG_RSFT)) {
-            pos += snprintf(stbuf_modifier + pos, sizeof(stbuf_modifier) - pos, "%s", mod_symbols[1]);
-        }
-        if (mods & (ZMK_MOD_FLAG_LALT | ZMK_MOD_FLAG_RALT)) {
-            pos += snprintf(stbuf_modifier + pos, sizeof(stbuf_modifier) - pos, "%s", mod_symbols[2]);
-        }
-        if (mods & (ZMK_MOD_FLAG_LGUI | ZMK_MOD_FLAG_RGUI)) {
-            pos += snprintf(stbuf_modifier + pos, sizeof(stbuf_modifier) - pos, "%s", mod_symbols[3]);
-        }
-
-        /* Empty string when no modifiers active */
-        lv_label_set_text_static(modifier_label, stbuf_modifier);
-    }
-}
-
-/* Helper function to reposition battery widgets based on count */
-static void reposition_battery_widgets(int count) {
-    if (count < 1) count = 1;
-    if (count > MAX_KB_BATTERIES) count = MAX_KB_BATTERIES;
-
-    /* Select layout based on count */
-    static const int16_t kb_x_offsets_1[] = {0, 0, 0, 0};
-    static const int16_t kb_x_offsets_2[] = {-70, 70, 0, 0};
-    static const int16_t kb_x_offsets_3[] = {-90, 0, 90, 0};
-    static const int16_t kb_x_offsets_4[] = {-100, -35, 35, 100};
-
-    const int16_t *x_offsets;
-    int16_t bar_width;
-
-    switch (count) {
-    case 1:
-        x_offsets = kb_x_offsets_1;
-        bar_width = 165;  /* 1.5x of standard width */
-        break;
-    case 2:
-        x_offsets = kb_x_offsets_2;
-        bar_width = 110;
-        break;
-    case 3:
-        x_offsets = kb_x_offsets_3;
-        bar_width = 70;
-        break;
-    case 4:
-    default:
-        x_offsets = kb_x_offsets_4;
-        bar_width = 52;
-        break;
     }
 
-    /* Get name labels based on count */
-    const char **names = NULL;
-    if (count == 2) names = battery_names_2;
-    else if (count == 3) names = battery_names_3;
-    else if (count == 4) names = battery_names_4;
-
-    #define KB_BAR_Y_OFFSET_R    -33
-    #define KB_PCT_Y_OFFSET_R    -42
-    #define KB_NAME_X_OFFSET_R   0
-
-    for (int i = 0; i < MAX_KB_BATTERIES; i++) {
-        bool visible = (i < count);
-        int16_t x_off = x_offsets[i];
-
-        /* Reposition bar */
-        if (kb_bat_bar[i]) {
-            lv_obj_set_size(kb_bat_bar[i], bar_width, 4);
-            lv_obj_align(kb_bat_bar[i], LV_ALIGN_BOTTOM_MID, x_off, KB_BAR_Y_OFFSET_R);
-        }
-
-        /* Reposition percentage label */
-        if (kb_bat_pct[i]) {
-            lv_obj_align(kb_bat_pct[i], LV_ALIGN_BOTTOM_MID, x_off, KB_PCT_Y_OFFSET_R);
-        }
-
-        /* Reposition and set name label */
-        if (kb_bat_name[i]) {
-            lv_obj_align(kb_bat_name[i], LV_ALIGN_BOTTOM_MID, x_off - bar_width/2 + KB_NAME_X_OFFSET_R, KB_PCT_Y_OFFSET_R);
-            if (visible && names && names[i]) {
-                lv_label_set_text(kb_bat_name[i], names[i]);
-            } else {
-                lv_label_set_text(kb_bat_name[i], "");
-            }
-        }
-
-        /* Reposition nc bar */
-        if (kb_bat_nc_bar[i]) {
-            lv_obj_set_size(kb_bat_nc_bar[i], bar_width, 4);
-            lv_obj_align(kb_bat_nc_bar[i], LV_ALIGN_BOTTOM_MID, x_off, KB_BAR_Y_OFFSET_R);
-            /* Hide unused slots, but keep visible slots ready (visibility controlled by update function) */
-            if (!visible) {
-                lv_obj_set_style_opa(kb_bat_nc_bar[i], 0, 0);
-            }
-            lv_obj_invalidate(kb_bat_nc_bar[i]);  /* Force redraw */
-        }
-
-        /* Reposition nc label */
-        if (kb_bat_nc_label[i]) {
-            lv_obj_align(kb_bat_nc_label[i], LV_ALIGN_BOTTOM_MID, x_off, KB_PCT_Y_OFFSET_R);
-            /* Hide unused slots */
-            if (!visible) {
-                lv_obj_set_style_opa(kb_bat_nc_label[i], 0, 0);
-            }
-            lv_obj_invalidate(kb_bat_nc_label[i]);  /* Force redraw */
-        }
-
-        /* Force redraw for bar, pct, name */
-        if (kb_bat_bar[i]) lv_obj_invalidate(kb_bat_bar[i]);
-        if (kb_bat_pct[i]) lv_obj_invalidate(kb_bat_pct[i]);
-        if (kb_bat_name[i]) lv_obj_invalidate(kb_bat_name[i]);
-    }
-
-    LOG_INF("Battery widgets repositioned for count=%d", count);
+    update_keymap_grid(active_layer, mods, strcmp(stbuf_layer_name, "---") == 0);
 }
 
 void display_update_keyboard_battery_4(int bat0, int bat1, int bat2, int bat3) {
+    static const char *const slot_tags[MAX_KB_BATTERIES] = {"L", "R", "A1", "A2"};
     int values[MAX_KB_BATTERIES] = {bat0, bat1, bat2, bat3};
 
-    /* Count active batteries */
     int count = 0;
     for (int i = 0; i < MAX_KB_BATTERIES; i++) {
         battery_values[i] = values[i];
         if (values[i] > 0) count++;
     }
+    active_battery_count = count;
 
-    /* If count changed, reposition widgets (including count=0 case) */
-    if (count != active_battery_count) {
-        active_battery_count = count;
-        if (count > 0) {
-            reposition_battery_widgets(count);
-        }
-        /* When count=0, hide all widgets below */
-    }
+    int show_slots = (count <= 2) ? 2 : count;
+    int16_t slot_w = (show_slots <= 2) ? 54 : 28;
+    int16_t step_x = (show_slots <= 2) ? 60 : 31;
 
-    /* Update each battery slot */
     for (int i = 0; i < MAX_KB_BATTERIES; i++) {
-        bool slot_visible = (count > 0 && i < count);
+        bool visible = (i < show_slots);
         int val = values[i];
+        int16_t sx = 6 + i * step_x;
 
-        if (slot_visible && val > 0) {
-            /* Connected: show bar and percentage, hide × */
-            if (kb_bat_nc_bar[i]) lv_obj_set_style_opa(kb_bat_nc_bar[i], 0, 0);
-            if (kb_bat_nc_label[i]) lv_obj_set_style_opa(kb_bat_nc_label[i], 0, 0);
-            if (kb_bat_bar[i]) {
-                lv_obj_set_style_opa(kb_bat_bar[i], 255, LV_PART_MAIN);
-                lv_obj_set_style_opa(kb_bat_bar[i], 255, LV_PART_INDICATOR);
+        if (!visible) {
+            if (kb_bat_bar[i]) lv_obj_set_style_opa(kb_bat_bar[i], 0, 0);
+            if (kb_bat_pct[i]) lv_obj_set_style_opa(kb_bat_pct[i], 0, 0);
+            continue;
+        }
+
+        if (kb_bat_bar[i]) {
+            lv_obj_set_size(kb_bat_bar[i], slot_w, 4);
+            lv_obj_set_pos(kb_bat_bar[i], sx, 226);
+            lv_obj_set_style_opa(kb_bat_bar[i], LV_OPA_COVER, LV_PART_MAIN);
+            if (val > 0) {
+                lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x202020), LV_PART_MAIN);
+                lv_obj_set_style_opa(kb_bat_bar[i], LV_OPA_COVER, LV_PART_INDICATOR);
                 lv_bar_set_value(kb_bat_bar[i], val, LV_ANIM_OFF);
                 lv_obj_set_style_bg_color(kb_bat_bar[i], get_keyboard_battery_color(val), LV_PART_INDICATOR);
+            } else {
+                lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x5A1A1A), LV_PART_MAIN);
+                lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_INDICATOR);
+                lv_bar_set_value(kb_bat_bar[i], 0, LV_ANIM_OFF);
             }
-            if (kb_bat_pct[i]) {
-                lv_obj_set_style_opa(kb_bat_pct[i], 255, 0);
-                snprintf(stbuf_kb_bat[i], sizeof(stbuf_kb_bat[i]), "%d", val);
-                lv_label_set_text_static(kb_bat_pct[i], stbuf_kb_bat[i]);
+        }
+
+        if (kb_bat_pct[i]) {
+            lv_obj_set_pos(kb_bat_pct[i], sx, 209);
+            lv_obj_set_width(kb_bat_pct[i], slot_w);
+            lv_obj_set_style_opa(kb_bat_pct[i], LV_OPA_COVER, 0);
+            if (val > 0) {
+                if (show_slots <= 2) {
+                    snprintf(stbuf_kb_bat[i], sizeof(stbuf_kb_bat[i]), "%s %d%%", slot_tags[i], val);
+                } else {
+                    snprintf(stbuf_kb_bat[i], sizeof(stbuf_kb_bat[i]), "%d%%", val);
+                }
                 lv_obj_set_style_text_color(kb_bat_pct[i], get_keyboard_battery_color(val), 0);
+            } else {
+                snprintf(stbuf_kb_bat[i], sizeof(stbuf_kb_bat[i]), "%s --", slot_tags[i]);
+                lv_obj_set_style_text_color(kb_bat_pct[i], lv_color_hex(0xE63030), 0);
             }
-            if (kb_bat_name[i]) {
-                lv_obj_set_style_opa(kb_bat_name[i], 255, 0);
-            }
-        } else if (slot_visible) {
-            /* Disconnected: show ×, hide bar and percentage */
-            if (kb_bat_bar[i]) {
-                lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_MAIN);
-                lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_INDICATOR);
-            }
-            if (kb_bat_pct[i]) lv_obj_set_style_opa(kb_bat_pct[i], 0, 0);
-            if (kb_bat_name[i]) lv_obj_set_style_opa(kb_bat_name[i], 255, 0);
-            if (kb_bat_nc_bar[i]) lv_obj_set_style_opa(kb_bat_nc_bar[i], 255, 0);
-            if (kb_bat_nc_label[i]) lv_obj_set_style_opa(kb_bat_nc_label[i], 255, 0);
-        } else {
-            /* Slot not visible (beyond active count or count=0) - hide everything */
-            if (kb_bat_bar[i]) {
-                lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_MAIN);
-                lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_INDICATOR);
-            }
-            if (kb_bat_pct[i]) lv_obj_set_style_opa(kb_bat_pct[i], 0, 0);
-            if (kb_bat_name[i]) lv_obj_set_style_opa(kb_bat_name[i], 0, 0);
-            if (kb_bat_nc_bar[i]) lv_obj_set_style_opa(kb_bat_nc_bar[i], 0, 0);
-            if (kb_bat_nc_label[i]) lv_obj_set_style_opa(kb_bat_nc_label[i], 0, 0);
+            lv_label_set_text_static(kb_bat_pct[i], stbuf_kb_bat[i]);
         }
     }
 }
@@ -1374,70 +1100,141 @@ void display_update_keyboard_battery(int left, int right) {
 }
 
 void display_update_signal(int8_t rssi_val, float rate) {
+    ARG_UNUSED(rate);
     rssi = rssi_val;
-    rate_hz = rate;
-
-    uint8_t bars = rssi_to_bars(rssi_val);
-
-    if (rssi_bar) {
-        lv_bar_set_value(rssi_bar, bars, LV_ANIM_OFF);
-        lv_obj_set_style_bg_color(rssi_bar, get_rssi_color(bars), LV_PART_INDICATOR);
-    }
 
     if (rssi_label) {
         snprintf(stbuf_rssi, sizeof(stbuf_rssi), "%ddBm", rssi_val);
         lv_label_set_text_static(rssi_label, stbuf_rssi);
     }
-
-    if (rate_label) {
-        /* Robust rate display: handle invalid/out-of-range values */
-        if (rate < 0.0f) {
-            /* Negative = no data yet */
-            snprintf(stbuf_rate, sizeof(stbuf_rate), "-.--Hz");
-        } else if (rate > 999.9f || rate != rate) {  /* rate != rate checks for NaN */
-            LOG_WRN("Invalid rate value: %.2f, displaying as -.--", (double)rate);
-            snprintf(stbuf_rate, sizeof(stbuf_rate), "-.--Hz");
-        } else {
-            /* Safe conversion with rounding */
-            int rate_int = (int)(rate * 10.0f + 0.5f);
-            if (rate_int > 9999) rate_int = 9999;  /* Cap at 999.9Hz */
-            snprintf(stbuf_rate, sizeof(stbuf_rate), "%d.%dHz", rate_int / 10, rate_int % 10);
-        }
-        lv_label_set_text_static(rate_label, stbuf_rate);
-    }
 }
 
 /* ========== Screen Transition Functions ========== */
 
+static void create_main_screen_widgets_on(lv_obj_t *parent) {
+    static const char *const mod_badge_chars[4] = {"C", "A", "G", "S"};
+
+    /* ===== Top Bar (y=0..27) ===== */
+    create_layer_name_widgets(parent);
+
+    wpm_value_label = lv_label_create(parent);
+    lv_obj_set_style_text_font(wpm_value_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(wpm_value_label, lv_color_hex(0xE5E7EB), 0);
+    lv_label_set_text_static(wpm_value_label, stbuf_wpm);
+    lv_obj_set_pos(wpm_value_label, 152, 6);
+
+    transport_label = lv_label_create(parent);
+    lv_obj_set_style_text_font(transport_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(transport_label, lv_color_white(), 0);
+    lv_obj_set_style_text_align(transport_label, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_recolor(transport_label, true);
+    lv_obj_align(transport_label, LV_ALIGN_TOP_RIGHT, -6, 6);
+    lv_label_set_text(transport_label, "#ffffff BLE 0#");
+
+    scanner_bat_icon = lv_label_create(parent);
+    lv_obj_set_style_text_font(scanner_bat_icon, &lv_font_montserrat_12, 0);
+    lv_obj_set_pos(scanner_bat_icon, 216, 4);
+    lv_label_set_text(scanner_bat_icon, LV_SYMBOL_BATTERY_3);
+    lv_obj_set_style_text_color(scanner_bat_icon, lv_color_hex(0x7FFF00), 0);
+
+    scanner_bat_pct = lv_label_create(parent);
+    lv_obj_set_style_text_font(scanner_bat_pct, &lv_font_unscii_8, 0);
+    lv_obj_set_pos(scanner_bat_pct, 238, 7);
+    lv_label_set_text(scanner_bat_pct, "?");
+    lv_obj_set_style_text_color(scanner_bat_pct, lv_color_hex(0x7FFF00), 0);
+
+    if (!ds_battery_visible) {
+        lv_obj_set_style_opa(scanner_bat_icon, 0, 0);
+        lv_obj_set_style_opa(scanner_bat_pct, 0, 0);
+    }
+
+    top_divider = lv_obj_create(parent);
+    lv_obj_remove_style_all(top_divider);
+    lv_obj_set_size(top_divider, 280, 1);
+    lv_obj_set_pos(top_divider, 0, 27);
+    lv_obj_set_style_bg_color(top_divider, lv_color_hex(0x262626), 0);
+    lv_obj_set_style_bg_opa(top_divider, LV_OPA_COVER, 0);
+
+    /* ===== Center: 38-Key Totem Map (y=31..194) ===== */
+    create_keymap_grid(parent);
+
+    /* ===== Bottom Bar (y=200..239) ===== */
+    bottom_divider = lv_obj_create(parent);
+    lv_obj_remove_style_all(bottom_divider);
+    lv_obj_set_size(bottom_divider, 280, 1);
+    lv_obj_set_pos(bottom_divider, 0, 200);
+    lv_obj_set_style_bg_color(bottom_divider, lv_color_hex(0x262626), 0);
+    lv_obj_set_style_bg_opa(bottom_divider, LV_OPA_COVER, 0);
+
+    for (int i = 0; i < MAX_KB_BATTERIES; i++) {
+        int16_t sx = 6 + i * 60;
+
+        kb_bat_bar[i] = lv_bar_create(parent);
+        lv_obj_set_size(kb_bat_bar[i], 54, 4);
+        lv_obj_set_pos(kb_bat_bar[i], sx, 226);
+        lv_bar_set_range(kb_bat_bar[i], 0, 100);
+        lv_bar_set_value(kb_bat_bar[i], 0, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x202020), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(kb_bat_bar[i], 0, LV_PART_MAIN);
+        lv_obj_set_style_radius(kb_bat_bar[i], 2, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x00CC66), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(kb_bat_bar[i], 0, LV_PART_INDICATOR);
+        lv_obj_set_style_radius(kb_bat_bar[i], 2, LV_PART_INDICATOR);
+
+        kb_bat_pct[i] = lv_label_create(parent);
+        lv_obj_set_style_text_font(kb_bat_pct[i], &lv_font_montserrat_10, 0);
+        lv_obj_set_style_text_color(kb_bat_pct[i], lv_color_white(), 0);
+        lv_obj_set_width(kb_bat_pct[i], 54);
+        lv_obj_set_pos(kb_bat_pct[i], sx, 209);
+        lv_label_set_text_static(kb_bat_pct[i], stbuf_kb_bat[i]);
+        lv_obj_set_style_opa(kb_bat_pct[i], 0, 0);
+    }
+
+    for (int i = 0; i < 4; i++) {
+        mod_badges[i] = lv_label_create(parent);
+        lv_obj_set_style_text_font(mod_badges[i], &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_color(mod_badges[i], lv_color_hex(0x333333), 0);
+        lv_label_set_text_static(mod_badges[i], mod_badge_chars[i]);
+        lv_obj_set_pos(mod_badges[i], 132 + i * 14, 212);
+    }
+
+    device_name_label = lv_label_create(parent);
+    lv_obj_set_style_text_font(device_name_label, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(device_name_label, lv_color_hex(0xA0A0A0), 0);
+    lv_obj_set_style_text_align(device_name_label, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_text_static(device_name_label, cached_device_name);
+    lv_obj_align(device_name_label, LV_ALIGN_TOP_RIGHT, -6, 205);
+
+    rssi_label = lv_label_create(parent);
+    lv_obj_set_style_text_font(rssi_label, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_color(rssi_label, lv_color_hex(0x666666), 0);
+    lv_obj_set_style_text_align(rssi_label, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_text_static(rssi_label, stbuf_rssi);
+    lv_obj_align(rssi_label, LV_ALIGN_TOP_RIGHT, -6, 221);
+}
+
 static void destroy_main_screen_widgets(void) {
     LOG_INF("Destroying main screen widgets...");
 
-    if (rate_label) { lv_obj_del(rate_label); rate_label = NULL; }
     if (rssi_label) { lv_obj_del(rssi_label); rssi_label = NULL; }
-    if (rssi_bar) { lv_obj_del(rssi_bar); rssi_bar = NULL; }
-    if (rx_title_label) { lv_obj_del(rx_title_label); rx_title_label = NULL; }
-    if (channel_label) { lv_obj_del(channel_label); channel_label = NULL; }
-    /* Keyboard battery - delete all 4 slots */
+    if (device_name_label) { lv_obj_del(device_name_label); device_name_label = NULL; }
+    for (int i = 0; i < 4; i++) {
+        if (mod_badges[i]) { lv_obj_del(mod_badges[i]); mod_badges[i] = NULL; }
+    }
     for (int i = 0; i < MAX_KB_BATTERIES; i++) {
-        if (kb_bat_nc_label[i]) { lv_obj_del(kb_bat_nc_label[i]); kb_bat_nc_label[i] = NULL; }
-        if (kb_bat_nc_bar[i]) { lv_obj_del(kb_bat_nc_bar[i]); kb_bat_nc_bar[i] = NULL; }
-        if (kb_bat_name[i]) { lv_obj_del(kb_bat_name[i]); kb_bat_name[i] = NULL; }
         if (kb_bat_pct[i]) { lv_obj_del(kb_bat_pct[i]); kb_bat_pct[i] = NULL; }
         if (kb_bat_bar[i]) { lv_obj_del(kb_bat_bar[i]); kb_bat_bar[i] = NULL; }
     }
-    if (modifier_label) { lv_obj_del(modifier_label); modifier_label = NULL; }
+    if (bottom_divider) { lv_obj_del(bottom_divider); bottom_divider = NULL; }
+    destroy_keymap_grid();
+    if (top_divider) { lv_obj_del(top_divider); top_divider = NULL; }
     destroy_layer_name_widgets();
-    if (ble_profile_label) { lv_obj_del(ble_profile_label); ble_profile_label = NULL; }
     if (transport_label) { lv_obj_del(transport_label); transport_label = NULL; }
     if (wpm_value_label) { lv_obj_del(wpm_value_label); wpm_value_label = NULL; }
-    if (wpm_title_label) { lv_obj_del(wpm_title_label); wpm_title_label = NULL; }
     if (scanner_bat_pct) { lv_obj_del(scanner_bat_pct); scanner_bat_pct = NULL; }
     if (scanner_bat_icon) { lv_obj_del(scanner_bat_icon); scanner_bat_icon = NULL; }
-    if (device_name_label) { lv_obj_del(device_name_label); device_name_label = NULL; }
 
-    /* Reset state for proper reinitialization */
-    active_battery_count = 0;  /* Force reposition on next update */
-
+    active_battery_count = 0;
     LOG_INF("Main screen widgets destroyed");
 }
 
@@ -1445,166 +1242,7 @@ static void create_main_screen_widgets(void) {
     if (!screen_obj) return;
     LOG_INF("Creating main screen widgets...");
 
-    /* Recreate all main screen widgets using screen_obj */
-    device_name_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(device_name_label, &lv_font_unscii_16, 0);
-    lv_obj_set_style_text_color(device_name_label, lv_color_white(), 0);
-    lv_label_set_text(device_name_label, "Scanning...");
-    lv_obj_align(device_name_label, LV_ALIGN_TOP_MID, 0, 25);
-
-    scanner_bat_icon = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(scanner_bat_icon, &lv_font_montserrat_12, 0);
-    lv_obj_set_pos(scanner_bat_icon, 216, 4);  /* 4px right */
-    lv_label_set_text(scanner_bat_icon, LV_SYMBOL_BATTERY_3);  /* Initial: 3/4 battery */
-    lv_obj_set_style_text_color(scanner_bat_icon, lv_color_hex(0x7FFF00), 0);
-
-    scanner_bat_pct = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(scanner_bat_pct, &lv_font_unscii_8, 0);
-    lv_obj_set_pos(scanner_bat_pct, 238, 7);  /* 2px up */
-    lv_label_set_text(scanner_bat_pct, "?");  /* Unknown until battery read */
-    lv_obj_set_style_text_color(scanner_bat_pct, lv_color_hex(0x7FFF00), 0);
-
-    /* Hide battery widget if disabled */
-    if (!ds_battery_visible) {
-        lv_obj_set_style_opa(scanner_bat_icon, 0, 0);
-        lv_obj_set_style_opa(scanner_bat_pct, 0, 0);
-    }
-
-    wpm_title_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(wpm_title_label, &lv_font_unscii_8, 0);
-    lv_obj_set_style_text_color(wpm_title_label, lv_color_make(0xA0, 0xA0, 0xA0), 0);
-    lv_label_set_text(wpm_title_label, "WPM");
-    lv_obj_set_pos(wpm_title_label, 20, 53);  /* 3px down */
-
-    wpm_value_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(wpm_value_label, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(wpm_value_label, lv_color_white(), 0);
-    lv_obj_set_width(wpm_value_label, 48);  /* Fixed width for centering */
-    lv_obj_set_style_text_align(wpm_value_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(wpm_value_label, "0");
-    lv_obj_set_pos(wpm_value_label, 8, 66);  /* 3px down */
-
-    transport_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(transport_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(transport_label, lv_color_white(), 0);
-    lv_obj_set_style_text_align(transport_label, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_label_set_recolor(transport_label, true);
-    lv_obj_align(transport_label, LV_ALIGN_TOP_RIGHT, -10, 53);
-    lv_label_set_text(transport_label, "#ffffff BLE#\n#ffffff 0#");  /* Exclusive display */
-
-    ble_profile_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(ble_profile_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(ble_profile_label, lv_color_white(), 0);
-    lv_label_set_text(ble_profile_label, "");  /* Hidden - integrated */
-    lv_obj_align(ble_profile_label, LV_ALIGN_TOP_RIGHT, -8, 78);
-
-    create_layer_name_widgets(screen_obj);
-
-    modifier_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(modifier_label, &NerdFonts_Regular_40, 0);
-    lv_obj_set_style_text_color(modifier_label, lv_color_white(), 0);
-    lv_obj_set_style_text_letter_space(modifier_label, 10, 0);  /* Space between icons */
-    lv_label_set_text(modifier_label, "");
-    lv_obj_align(modifier_label, LV_ALIGN_TOP_MID, 0, 145);
-
-    /* === Keyboard battery widgets (4 slots, dynamic layout) === */
-    static const int16_t kb_x_offsets_2_r[] = {-70, 70, 0, 0};
-    int16_t bar_width_r = 110;  /* Default to 2-battery layout */
-
-    for (int i = 0; i < MAX_KB_BATTERIES; i++) {
-        int16_t x_offset_r = (i < 2) ? kb_x_offsets_2_r[i] : 0;
-
-        /* Connected state bar */
-        kb_bat_bar[i] = lv_bar_create(screen_obj);
-        lv_obj_set_size(kb_bat_bar[i], bar_width_r, 4);
-        lv_obj_align(kb_bat_bar[i], LV_ALIGN_BOTTOM_MID, x_offset_r, -33);
-        lv_bar_set_range(kb_bat_bar[i], 0, 100);
-        lv_bar_set_value(kb_bat_bar[i], 0, LV_ANIM_OFF);
-        lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x202020), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(kb_bat_bar[i], 255, LV_PART_MAIN);
-        lv_obj_set_style_radius(kb_bat_bar[i], 1, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x909090), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_opa(kb_bat_bar[i], 255, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_grad_color(kb_bat_bar[i], lv_color_hex(0xf0f0f0), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_grad_dir(kb_bat_bar[i], LV_GRAD_DIR_HOR, LV_PART_INDICATOR);
-        lv_obj_set_style_radius(kb_bat_bar[i], 1, LV_PART_INDICATOR);
-        lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_MAIN);
-        lv_obj_set_style_opa(kb_bat_bar[i], 0, LV_PART_INDICATOR);
-
-        /* Percentage label */
-        kb_bat_pct[i] = lv_label_create(screen_obj);
-        lv_obj_set_style_text_font(kb_bat_pct[i], &lv_font_montserrat_12, 0);
-        lv_obj_set_style_text_color(kb_bat_pct[i], lv_color_white(), 0);
-        lv_obj_align(kb_bat_pct[i], LV_ALIGN_BOTTOM_MID, x_offset_r, -42);
-        lv_label_set_text(kb_bat_pct[i], "0");
-        lv_obj_set_style_opa(kb_bat_pct[i], 0, 0);
-
-        /* Name label */
-        kb_bat_name[i] = lv_label_create(screen_obj);
-        lv_obj_set_style_text_font(kb_bat_name[i], &lv_font_montserrat_12, 0);
-        lv_obj_set_style_text_color(kb_bat_name[i], lv_color_hex(0x808080), 0);
-        lv_obj_align(kb_bat_name[i], LV_ALIGN_BOTTOM_MID, x_offset_r - bar_width_r/2, -42);
-        lv_obj_set_style_text_align(kb_bat_name[i], LV_TEXT_ALIGN_RIGHT, 0);
-        lv_label_set_text(kb_bat_name[i], "");
-        lv_obj_set_style_opa(kb_bat_name[i], 0, 0);
-
-        /* Disconnected state bar */
-        kb_bat_nc_bar[i] = lv_obj_create(screen_obj);
-        lv_obj_set_size(kb_bat_nc_bar[i], bar_width_r, 4);
-        lv_obj_align(kb_bat_nc_bar[i], LV_ALIGN_BOTTOM_MID, x_offset_r, -33);
-        lv_obj_set_style_bg_color(kb_bat_nc_bar[i], lv_color_hex(0x9e2121), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(kb_bat_nc_bar[i], 255, LV_PART_MAIN);
-        lv_obj_set_style_radius(kb_bat_nc_bar[i], 1, LV_PART_MAIN);
-        lv_obj_set_style_border_width(kb_bat_nc_bar[i], 0, 0);
-        lv_obj_set_style_pad_all(kb_bat_nc_bar[i], 0, 0);
-        lv_obj_set_style_opa(kb_bat_nc_bar[i], (i < 2) ? 255 : 0, 0);
-
-        /* Disconnected state label */
-        kb_bat_nc_label[i] = lv_label_create(screen_obj);
-        lv_obj_set_style_text_font(kb_bat_nc_label[i], &lv_font_montserrat_12, 0);
-        lv_obj_set_style_text_color(kb_bat_nc_label[i], lv_color_hex(0xe63030), 0);
-        lv_obj_align(kb_bat_nc_label[i], LV_ALIGN_BOTTOM_MID, x_offset_r, -42);
-        lv_label_set_text(kb_bat_nc_label[i], LV_SYMBOL_CLOSE);
-        lv_obj_set_style_opa(kb_bat_nc_label[i], (i < 2) ? 255 : 0, 0);
-    }
-
-    channel_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(channel_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(channel_label, lv_color_make(0x80, 0x80, 0x80), 0);
-    lv_label_set_text(channel_label, "Ch:0");
-    lv_obj_set_pos(channel_label, 62, 219);  /* 5px down, 5px left */
-
-    rx_title_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(rx_title_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(rx_title_label, lv_color_make(0x80, 0x80, 0x80), 0);
-    lv_label_set_text(rx_title_label, "RX:");
-    lv_obj_set_pos(rx_title_label, 102, 219);  /* 5px down, 5px left */
-
-    rssi_bar = lv_bar_create(screen_obj);
-    lv_obj_set_size(rssi_bar, 30, 8);
-    lv_obj_set_pos(rssi_bar, 130, 223);  /* RX indicator position */
-    lv_bar_set_range(rssi_bar, 0, 5);
-    lv_bar_set_value(rssi_bar, 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(rssi_bar, lv_color_hex(0x202020), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(rssi_bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(rssi_bar, get_rssi_color(0), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(rssi_bar, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(rssi_bar, 2, LV_PART_MAIN);
-    lv_obj_set_style_radius(rssi_bar, 2, LV_PART_INDICATOR);
-
-    rssi_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(rssi_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(rssi_label, lv_color_make(0xA0, 0xA0, 0xA0), 0);
-    lv_label_set_text(rssi_label, "--dBm");
-    lv_obj_set_pos(rssi_label, 167, 219);  /* 5px down, 5px left */
-
-    rate_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(rate_label, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(rate_label, lv_color_make(0xA0, 0xA0, 0xA0), 0);
-    lv_label_set_text(rate_label, "-.--Hz");
-    lv_obj_set_pos(rate_label, 222, 219);  /* 5px down, 5px left */
-
-    LOG_INF("Main screen widgets created, restoring cached values...");
+    create_main_screen_widgets_on(screen_obj);
 
     /* Restore all cached values to newly created widgets */
     display_update_device_name(cached_device_name);
@@ -1613,23 +1251,8 @@ static void create_main_screen_widgets(void) {
     display_update_connection(usb_ready, ble_connected, ble_bonded, ble_profile);
     update_layer_name_widgets(active_layer, cached_layer_name, false);
     display_update_modifiers(cached_modifiers);
-
-    /* Force battery widget reposition based on cached values */
-    /* Count how many batteries have non-zero values */
-    int cached_count = 0;
-    for (int i = 0; i < MAX_KB_BATTERIES; i++) {
-        if (battery_values[i] > 0) cached_count++;
-    }
-    if (cached_count > 0) {
-        /* Force reposition with cached count */
-        active_battery_count = cached_count;
-        reposition_battery_widgets(cached_count);
-        LOG_INF("Battery widgets repositioned for cached count=%d", cached_count);
-    }
-    /* Now update battery display with values */
     display_update_keyboard_battery_4(battery_values[0], battery_values[1], battery_values[2], battery_values[3]);
-
-    display_update_signal(rssi, rate_hz);
+    display_update_signal(rssi, -1.0f);
 
     LOG_INF("Cached values restored");
 }
