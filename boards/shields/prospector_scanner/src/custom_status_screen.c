@@ -21,6 +21,8 @@
 #include <zephyr/sys/reboot.h>
 #include <zephyr/retention/bootmode.h>  /* For bootmode_set() - Zephyr 4.x bootloader entry */
 #include <zephyr/drivers/led.h>  /* For PWM backlight control */
+#include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 #include <lvgl.h>
 #include <zmk/display.h>
@@ -32,6 +34,7 @@
 #endif
 #include "events/swipe_gesture_event.h"
 #include "fonts.h"  /* NerdFont declarations */
+#include "fonts_carrefinho.h"  /* DINishExpanded_Light_36 */
 #include "touch_handler.h"  /* For LVGL input device registration */
 #include "brightness_control.h"  /* For auto brightness sensor control */
 #include "display_settings.h"   /* NVS persistence for display settings */
@@ -110,6 +113,7 @@ static void swipe_process_timer_cb(lv_timer_t *timer);
 /* Display update functions - called from pending_update_timer_cb */
 void display_update_device_name(const char *name);
 void display_update_layer(int layer);
+void display_update_layer_with_name(int layer, const char *layer_name);
 void display_update_wpm(int wpm);
 void display_update_connection(bool usb_rdy, bool ble_conn, bool ble_bond, int profile);
 void display_update_modifiers(uint8_t mods);
@@ -173,6 +177,7 @@ static bool usb_ready = false;
 static bool ble_connected = false;
 static bool ble_bonded = false;
 static char cached_device_name[32] = "Scanning...";
+static char cached_layer_name[8] = "---";
 static uint8_t cached_modifiers = 0;
 
 /* Static text buffers for lv_label_set_text_static()
@@ -182,6 +187,7 @@ static uint8_t cached_modifiers = 0;
 static char stbuf_rssi[16] = "?";
 static char stbuf_rate[16] = "-.--Hz";
 static char stbuf_wpm[8] = "0";
+static char stbuf_layer_name[8] = "---";
 static char stbuf_scanner_bat[8] = "?";
 static char stbuf_kb_bat[MAX_KB_BATTERIES][16] = {"0", "0", "0", "0"};
 static char stbuf_transport[48] = "";
@@ -232,18 +238,11 @@ static lv_obj_t *wpm_value_label = NULL;
 static lv_obj_t *transport_label = NULL;
 static lv_obj_t *ble_profile_label = NULL;
 
-/* Layer - Fixed mode */
-static lv_obj_t *layer_title_label = NULL;
-static lv_obj_t *layer_labels[10] = {NULL};
-static lv_obj_t *layer_over_max_label = NULL;  /* Large number for over-max display */
-static bool layer_mode_over_max = false;       /* true when active_layer >= max_layers */
+/* Layer - Name + Indicator Dots */
+static lv_obj_t *layer_name_label = NULL;
+static lv_obj_t *layer_dots[10] = {NULL};
+static int layer_dot_count = 0;
 static int last_active_layer = -1;             /* Track previous layer for animations */
-
-/* Layer - Slide mode */
-#define SLIDE_VISIBLE_COUNT 9   /* Number of visible layer slots: 小中大大大大大中小 */
-#define SLIDE_LARGE_COUNT 3     /* Number of "large" slots in center */
-static lv_obj_t *layer_slide_labels[SLIDE_VISIBLE_COUNT] = {NULL};
-static int layer_slide_window_start = 0;  /* First visible layer number in the window */
 
 /* Modifier - placeholder for now (no NerdFont in ZMK test) */
 static lv_obj_t *modifier_label = NULL;
@@ -295,7 +294,6 @@ static uint8_t ds_manual_brightness = 65;
 static bool ds_battery_visible = IS_ENABLED(CONFIG_PROSPECTOR_BATTERY_SUPPORT);
 static uint8_t ds_max_layers = 7;
 static bool ds_layer_slide_mode = IS_ENABLED(CONFIG_PROSPECTOR_LAYER_SLIDE_DEFAULT);
-static uint8_t ds_layer_slide_max = 7;
 
 /* Load persisted settings from NVS into display state variables */
 static void load_display_settings(void) {
@@ -319,15 +317,9 @@ static void load_display_settings(void) {
 }
 
 /* Forward declarations for layer display helpers */
-static void create_layer_list_widgets(lv_obj_t *parent, int y_offset);
-static void destroy_layer_list_widgets(void);
-static void create_over_max_widget(lv_obj_t *parent, int layer, int y_offset);
-static void destroy_over_max_widget(void);
-/* Slide mode helpers */
-static void create_layer_slide_widgets(lv_obj_t *parent, int y_offset);
-static void destroy_layer_slide_widgets(void);
-static void update_layer_slide_display(int layer, bool animate);
-static lv_color_t get_slide_layer_color(int layer, int max_layer);
+static void create_layer_name_widgets(lv_obj_t *parent);
+static void destroy_layer_name_widgets(void);
+static void update_layer_name_widgets(int layer, const char *layer_name, bool animate);
 
 /* UI interaction flag - prevents swipe during slider drag */
 static bool ui_interaction_active = false;
@@ -424,39 +416,6 @@ static lv_color_t get_layer_color(int layer) {
     }
 }
 
-/* Dynamic Hue-based pastel color for slide mode
- * Hue is divided evenly by max_layer count
- * Returns pastel color with 40% saturation, 100% brightness */
-static lv_color_t get_slide_layer_color(int layer, int max_layer) {
-    if (max_layer <= 0) max_layer = 1;
-
-    /* Calculate Hue (0-360) based on layer position */
-    int hue = (layer * 360) / max_layer;
-    hue = hue % 360;  /* Wrap around */
-
-    /* HSV to RGB conversion with S=0.4 (pastel), V=1.0 (bright) */
-    float s = 0.4f;
-    float v = 1.0f;
-    float h = hue / 60.0f;
-    int i = (int)h;
-    float f = h - i;
-    float p = v * (1.0f - s);
-    float q = v * (1.0f - s * f);
-    float t = v * (1.0f - s * (1.0f - f));
-
-    float r, g, b;
-    switch (i % 6) {
-        case 0: r = v; g = t; b = p; break;
-        case 1: r = q; g = v; b = p; break;
-        case 2: r = p; g = v; b = t; break;
-        case 3: r = p; g = q; b = v; break;
-        case 4: r = t; g = p; b = v; break;
-        default: r = v; g = p; b = q; break;
-    }
-
-    return lv_color_make((uint8_t)(r * 255), (uint8_t)(g * 255), (uint8_t)(b * 255));
-}
-
 static lv_color_t get_scanner_battery_color(int level) {
     if (level >= 80) return lv_color_hex(0x00FF00);
     else if (level >= 60) return lv_color_hex(0x7FFF00);
@@ -539,7 +498,7 @@ static void pending_update_timer_cb(lv_timer_t *timer) {
 
             /* Reset display to initial "Scanning..." state */
             display_update_device_name("Scanning...");
-            display_update_layer(0);
+            display_update_layer_with_name(0, "---");
             display_update_wpm(0);
             display_update_connection(false, false, false, 0);
             display_update_modifiers(0);
@@ -598,7 +557,10 @@ static void pending_update_timer_cb(lv_timer_t *timer) {
         } else {
             /* SCREEN_MAIN: Update YADS-style widgets */
             display_update_device_name(data.device_name);
-            display_update_layer(data.layer);
+            char lname[5];
+            memcpy(lname, data.layer_name, 4);
+            lname[4] = '\0';
+            display_update_layer_with_name(data.layer, lname);
             display_update_wpm(data.wpm);
             display_update_connection(data.usb_ready, data.ble_connected,
                                       data.ble_bonded, data.profile);
@@ -740,27 +702,10 @@ lv_obj_t *zmk_display_status_screen(void) {
     lv_obj_align(ble_profile_label, LV_ALIGN_TOP_RIGHT, -8, 78);
     LOG_INF("[INIT] connection status created");
 
-    /* ===== 5. Layer Widget (CENTER area, y=85-120) ===== */
+    /* ===== 5. Layer Widget (CENTER area, y=80-133) ===== */
     LOG_INF("[INIT] Creating layer widget...");
-    layer_title_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(layer_title_label, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(layer_title_label, lv_color_make(160, 160, 160), 0);
-    lv_obj_set_style_text_opa(layer_title_label, LV_OPA_70, 0);
-    lv_label_set_text(layer_title_label, "Layer");
-    lv_obj_align(layer_title_label, LV_ALIGN_TOP_MID, 0, 82);  /* 3px up */
-
-    /* Create layer display - slide mode OR fixed mode (list/over-max) */
-    if (ds_layer_slide_mode) {
-        /* Slide mode: create 7-slot dial display */
-        create_layer_slide_widgets(screen, 105);
-        layer_mode_over_max = false;  /* Not used in slide mode */
-    } else if (active_layer >= ds_max_layers) {
-        layer_mode_over_max = true;
-        create_over_max_widget(screen, active_layer, 105);
-    } else {
-        layer_mode_over_max = false;
-        create_layer_list_widgets(screen, 105);
-    }
+    create_layer_name_widgets(screen);
+    update_layer_name_widgets(active_layer, cached_layer_name, false);
     LOG_INF("[INIT] layer widget created");
 
     /* ===== 6. Modifier Widget (CENTER, y=145) - NerdFont icons ===== */
@@ -1011,17 +956,6 @@ void display_update_scanner_battery(int level) {
     }
 }
 
-/* Animation callback for horizontal (X) slide - for over-max label (uses align) */
-static void layer_slide_x_anim_cb(void *var, int32_t value) {
-    lv_obj_t *obj = (lv_obj_t *)var;
-    lv_obj_align(obj, LV_ALIGN_TOP_MID, value, 105);  /* Keep Y at 105, animate X offset */
-}
-
-/* Animation callback for absolute X position - for layer list labels */
-static void layer_pos_x_anim_cb(void *var, int32_t value) {
-    lv_obj_set_x((lv_obj_t *)var, value);
-}
-
 /* Animation callback for pulse highlight effect.
  *
  * Deliberately NOT a transform (scale/rotate). With LV_USE_MATRIX off,
@@ -1039,516 +973,161 @@ static void layer_pulse_anim_cb(void *var, int32_t value) {
     lv_obj_set_style_text_opa(label, opa, 0);
 }
 
-/* Helper to create layer list widgets */
-static void create_layer_list_widgets(lv_obj_t *parent, int y_offset) {
-    int num_layers = ds_max_layers;
-    int spacing = 25;
-    int label_width = 22;
-    int start_x = 140 - ((num_layers - 1) * spacing / 2) - (label_width / 2);
+/* Start pulse animation on active layer label */
+static void start_layer_pulse_anim(lv_obj_t *obj) {
+    if (!obj) return;
+    lv_anim_del(obj, layer_pulse_anim_cb);
+    lv_obj_set_style_text_opa(obj, LV_OPA_COVER, 0);
 
-    for (int i = 0; i < num_layers && i < 10; i++) {
-        layer_labels[i] = lv_label_create(parent);
-        lv_obj_set_style_text_font(layer_labels[i], &lv_font_montserrat_28, 0);
-        lv_obj_set_width(layer_labels[i], label_width);
-        lv_obj_set_style_text_align(layer_labels[i], LV_TEXT_ALIGN_CENTER, 0);
-        /* Enable transform for pulse animation */
-        lv_obj_set_style_transform_pivot_x(layer_labels[i], label_width / 2, 0);
-        lv_obj_set_style_transform_pivot_y(layer_labels[i], 14, 0);  /* Half of font height */
-
-        char text[4];
-        snprintf(text, sizeof(text), "%d", i);
-        lv_label_set_text(layer_labels[i], text);
-
-        if (i == active_layer) {
-            lv_obj_set_style_text_color(layer_labels[i], get_layer_color(i), 0);
-            lv_obj_set_style_text_opa(layer_labels[i], LV_OPA_COVER, 0);
-        } else {
-            lv_obj_set_style_text_color(layer_labels[i], lv_color_make(40, 40, 40), 0);
-            lv_obj_set_style_text_opa(layer_labels[i], LV_OPA_30, 0);
-        }
-        lv_obj_set_pos(layer_labels[i], start_x + (i * spacing), y_offset);
-    }
-}
-
-/* Helper to destroy layer list widgets */
-static void destroy_layer_list_widgets(void) {
-    for (int i = 0; i < 10; i++) {
-        if (layer_labels[i]) {
-            lv_obj_del(layer_labels[i]);
-            layer_labels[i] = NULL;
-        }
-    }
-}
-
-/* Helper to create over-max label widget */
-static void create_over_max_widget(lv_obj_t *parent, int layer, int y_offset) {
-    layer_over_max_label = lv_label_create(parent);
-    lv_obj_set_style_text_font(layer_over_max_label, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(layer_over_max_label, get_layer_color(layer % 10), 0);
-    lv_obj_set_style_text_align(layer_over_max_label, LV_TEXT_ALIGN_CENTER, 0);
-    /* Enable transform for animations */
-    lv_obj_set_style_transform_pivot_x(layer_over_max_label, 30, 0);
-    lv_obj_set_style_transform_pivot_y(layer_over_max_label, 14, 0);
-
-    char text[8];
-    snprintf(text, sizeof(text), "%d", layer);
-    lv_label_set_text(layer_over_max_label, text);
-    lv_obj_align(layer_over_max_label, LV_ALIGN_TOP_MID, 0, y_offset);
-}
-
-/* Helper to destroy over-max widget */
-static void destroy_over_max_widget(void) {
-    if (layer_over_max_label) {
-        lv_obj_del(layer_over_max_label);
-        layer_over_max_label = NULL;
-    }
-}
-
-/* Callback to delete object after slide-out animation completes */
-static void slide_out_ready_cb(lv_anim_t *anim) {
-    lv_obj_t *obj = (lv_obj_t *)anim->var;
-    if (obj) {
-        lv_obj_del(obj);
-    }
-}
-
-/* Start horizontal slide-in animation
- * from_right: true = slide from right to left, false = slide from left to right */
-static void start_slide_in_x_anim(lv_obj_t *obj, bool from_right) {
-    lv_anim_t anim;
-    lv_anim_init(&anim);
-    lv_anim_set_var(&anim, obj);
-    lv_anim_set_exec_cb(&anim, layer_slide_x_anim_cb);
-    int start_x = from_right ? 40 : -40;  /* Start 40px to the side */
-    lv_anim_set_values(&anim, start_x, 0);  /* Animate to center (x_offset=0) */
-    lv_anim_set_time(&anim, 150);  /* 150ms */
-    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
-    lv_anim_start(&anim);
-}
-
-/* Start horizontal slide-out animation with auto-delete
- * to_left: true = slide to left, false = slide to right */
-static void start_slide_out_x_anim(lv_obj_t *obj, bool to_left) {
-    lv_anim_t anim;
-    lv_anim_init(&anim);
-    lv_anim_set_var(&anim, obj);
-    lv_anim_set_exec_cb(&anim, layer_slide_x_anim_cb);
-    int end_x = to_left ? -40 : 40;  /* End 40px to the side */
-    lv_anim_set_values(&anim, 0, end_x);  /* From center to side */
-    lv_anim_set_time(&anim, 80);  /* 80ms - fast disappear */
-    lv_anim_set_path_cb(&anim, lv_anim_path_ease_in);
-    lv_anim_set_ready_cb(&anim, slide_out_ready_cb);
-    lv_anim_start(&anim);
-}
-
-/* Start pulse animation on active layer */
-static void start_pulse_anim(lv_obj_t *obj) {
     lv_anim_t anim;
     lv_anim_init(&anim);
     lv_anim_set_var(&anim, obj);
     lv_anim_set_exec_cb(&anim, layer_pulse_anim_cb);
     lv_anim_set_values(&anim, 0, 100);  /* opacity dip 0% -> 100% of effect */
-    lv_anim_set_time(&anim, 100);  /* 100ms expand */
-    lv_anim_set_playback_time(&anim, 100);  /* 100ms shrink back */
+    lv_anim_set_time(&anim, 100);  /* 100ms dip */
+    lv_anim_set_playback_time(&anim, 100);  /* 100ms restore */
     lv_anim_set_path_cb(&anim, lv_anim_path_ease_in_out);
     lv_anim_start(&anim);
 }
 
-/* Slide in layer list labels from left */
-static void start_layer_list_slide_in(void) {
-    int num_layers = ds_max_layers;
-    int spacing = 25;
-    int label_width = 22;
-    int start_x = 140 - ((num_layers - 1) * spacing / 2) - (label_width / 2);
-    int slide_offset = 50;  /* Slide from 50px to the left */
+/* Format 4-char layer name from BLE payload into uppercase display string */
+static void format_layer_name(int layer, const char *layer_name, char *out, size_t out_size) {
+    if (!out || out_size == 0) return;
 
-    for (int i = 0; i < num_layers && i < 10 && layer_labels[i]; i++) {
-        int target_x = start_x + (i * spacing);
-        lv_anim_t anim;
-        lv_anim_init(&anim);
-        lv_anim_set_var(&anim, layer_labels[i]);
-        lv_anim_set_exec_cb(&anim, layer_pos_x_anim_cb);
-        lv_anim_set_values(&anim, target_x - slide_offset, target_x);
-        lv_anim_set_time(&anim, 150);
-        lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
-        lv_anim_start(&anim);
-    }
-}
-
-/* ========== Slide Mode Layer Display Functions ========== */
-
-/* Slide mode layout with gradient fade:
- * 7 visible slots: [0] [1] [2] [3] [4] [5] [6]
- * - Slot 0,6: small (16pt, very dim) - fade out edges
- * - Slot 1-5: large (28pt, bright) - center zone (5 slots)
- *
- * Active layer stays in large zone (1-5), scrolls only when needed.
- * Negative window_start allowed - negative slots shown as empty.
- */
-
-#define SLIDE_LARGE_ZONE_START 2  /* Index where large zone begins (slots 2,3,4,5,6) */
-#define SLIDE_LARGE_ZONE_END 6    /* Index where large zone ends (inclusive) - 5 large slots */
-
-/* Get font for slot based on gradient position:
- * Pattern: 小中大大大大大中小 (9 slots: 0-8)
- * Slot 0,8: Small (16pt) - edge
- * Slot 1,7: Medium (20pt) - transition
- * Slot 2,3,4,5,6: Large (28pt) - center (5 large slots)
- */
-static const lv_font_t* get_slide_slot_font(int slot) {
-    if (slot == 0 || slot == 8) {
-        return &lv_font_montserrat_16;  /* Edge - small */
-    } else if (slot == 1 || slot == 7) {
-        return &lv_font_montserrat_20;  /* Transition - medium */
-    }
-    return &lv_font_montserrat_28;      /* Center - large (slots 2,3,4,5,6) */
-}
-
-/* Get opacity for slot based on gradient position (inactive):
- * Edge: very dim, Medium: dim, Large: visible
- */
-static lv_opa_t get_slide_slot_opa(int slot) {
-    if (slot == 0 || slot == 8) {
-        return LV_OPA_20;  /* Edge - very dim (darker) */
-    } else if (slot == 1 || slot == 7) {
-        return LV_OPA_40;  /* Transition - dim (darker) */
-    }
-    return LV_OPA_70;      /* Center - visible */
-}
-
-/* Get Y adjustment for vertical alignment based on font size */
-static int get_slide_slot_y_adj(int slot) {
-    if (slot == 0 || slot == 8) {
-        return 6;   /* Small font needs more Y adjustment */
-    } else if (slot == 1 || slot == 7) {
-        return 4;   /* Medium font needs some Y adjustment */
-    }
-    return 0;       /* Large font - no adjustment */
-}
-
-/* Get X offset to move edge slots slightly inward */
-static int get_slide_slot_x_offset(int slot) {
-    if (slot == 0) {
-        return 4;   /* Move left edge slot inward (right) */
-    } else if (slot == 8) {
-        return -4;  /* Move right edge slot inward (left) */
-    }
-    return 0;
-}
-
-/* Slide mode layout constants - using fixed width labels like fixed mode */
-#define SLIDE_SLOT_SPACING 34       /* Uniform spacing between slots (wider for 2-digit) */
-#define SLIDE_LABEL_WIDTH_SMALL 22  /* Width for edge slots (small font) */
-#define SLIDE_LABEL_WIDTH_MEDIUM 28 /* Width for transition slots (medium font) */
-#define SLIDE_LABEL_WIDTH_LARGE 34  /* Width for center slots (large font) */
-
-/* Get label width for slot based on font size */
-static int get_slide_label_width(int slot) {
-    if (slot == 0 || slot == 8) {
-        return SLIDE_LABEL_WIDTH_SMALL;
-    } else if (slot == 1 || slot == 7) {
-        return SLIDE_LABEL_WIDTH_MEDIUM;
-    }
-    return SLIDE_LABEL_WIDTH_LARGE;
-}
-
-/* Create slide mode layer widgets */
-static void create_layer_slide_widgets(lv_obj_t *parent, int y_offset) {
-    /* Calculate window start to keep active_layer in large zone
-     * Prefer left side of large zone so large zone stays visually centered */
-    layer_slide_window_start = active_layer - SLIDE_LARGE_ZONE_START;
-    /* DON'T clamp to 0 - allow negative values, empty slots for negative layers */
-
-    /* Calculate start_x to center all slots */
-    int total_width = (SLIDE_VISIBLE_COUNT - 1) * SLIDE_SLOT_SPACING;
-    int start_x = 140 - (total_width / 2);
-
-    for (int i = 0; i < SLIDE_VISIBLE_COUNT; i++) {
-        int layer_num = layer_slide_window_start + i;
-        bool is_active = (layer_num == active_layer && layer_num >= 0);
-        int label_width = get_slide_label_width(i);
-
-        layer_slide_labels[i] = lv_label_create(parent);
-
-        /* Font size based on gradient position */
-        lv_obj_set_style_text_font(layer_slide_labels[i], get_slide_slot_font(i), 0);
-
-        /* Fixed width and center alignment for uniform spacing */
-        lv_obj_set_width(layer_slide_labels[i], label_width);
-        lv_obj_set_style_text_align(layer_slide_labels[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_long_mode(layer_slide_labels[i], LV_LABEL_LONG_CLIP);  /* Prevent text wrapping */
-
-        /* Text color and opacity based on active state and gradient */
-        if (layer_num < 0) {
-            /* Negative layer number = empty/invisible */
-            lv_obj_set_style_text_opa(layer_slide_labels[i], LV_OPA_TRANSP, 0);
-        } else if (is_active) {
-            /* Active layer = Hue-based color, full opacity */
-            lv_obj_set_style_text_color(layer_slide_labels[i],
-                get_slide_layer_color(layer_num, ds_layer_slide_max), 0);
-            lv_obj_set_style_text_opa(layer_slide_labels[i], LV_OPA_COVER, 0);
-        } else {
-            /* Inactive = gray with gradient opacity */
-            lv_obj_set_style_text_color(layer_slide_labels[i], lv_color_make(80, 80, 80), 0);
-            lv_obj_set_style_text_opa(layer_slide_labels[i], get_slide_slot_opa(i), 0);
-        }
-
-        /* Set label text (layer number or empty for negative) */
-        char text[12];
-        if (layer_num >= 0) {
-            snprintf(text, sizeof(text), "%d", layer_num);
-        } else {
-            text[0] = '\0';  /* Empty for negative */
-        }
-        lv_label_set_text(layer_slide_labels[i], text);
-
-        /* Position using uniform spacing (center each label on its slot) */
-        int y_adj = get_slide_slot_y_adj(i);
-        int x_offset = get_slide_slot_x_offset(i);
-        int x_pos = start_x + (i * SLIDE_SLOT_SPACING) - (label_width / 2) + x_offset;
-        lv_obj_set_pos(layer_slide_labels[i], x_pos, y_offset + y_adj);
-
-        /* Enable transform for animations */
-        lv_obj_set_style_transform_pivot_x(layer_slide_labels[i], label_width / 2, 0);
-        lv_obj_set_style_transform_pivot_y(layer_slide_labels[i], 14, 0);
-    }
-
-    LOG_INF("Slide mode widgets created: window_start=%d, active=%d", layer_slide_window_start, active_layer);
-}
-
-/* Destroy slide mode layer widgets */
-static void destroy_layer_slide_widgets(void) {
-    for (int i = 0; i < SLIDE_VISIBLE_COUNT; i++) {
-        if (layer_slide_labels[i]) {
-            lv_anim_del(layer_slide_labels[i], NULL);  /* Cancel any running animations */
-            lv_obj_del(layer_slide_labels[i]);
-            layer_slide_labels[i] = NULL;
-        }
-    }
-    layer_slide_window_start = 0;
-}
-
-/* Reset all label positions to ensure they stay in correct place */
-static void slide_reset_positions(void) {
-    int total_width = (SLIDE_VISIBLE_COUNT - 1) * SLIDE_SLOT_SPACING;
-    int start_x = 140 - (total_width / 2);
-
-    for (int i = 0; i < SLIDE_VISIBLE_COUNT; i++) {
-        if (layer_slide_labels[i]) {
-            int label_width = get_slide_label_width(i);
-            int y_adj = get_slide_slot_y_adj(i);
-            int x_offset = get_slide_slot_x_offset(i);
-            int x_pos = start_x + (i * SLIDE_SLOT_SPACING) - (label_width / 2) + x_offset;
-            lv_obj_set_pos(layer_slide_labels[i], x_pos, 105 + y_adj);
-        }
-    }
-}
-
-/* Animation callback for scroll complete */
-static void slide_scroll_anim_cb(void *var, int32_t value) {
-    lv_obj_t *obj = (lv_obj_t *)var;
-    if (obj) {
-        lv_obj_set_style_translate_x(obj, value, 0);
-    }
-}
-
-/* Update slide mode display - called when layer changes */
-static void update_layer_slide_display(int layer, bool animate) {
-    /* Auto-expand max layer if needed */
-    if (layer >= ds_layer_slide_max) {
-        ds_layer_slide_max = layer + 1;
-        LOG_INF("Slide max expanded to %d", ds_layer_slide_max);
-    }
-
-    /* Calculate which slot the active layer is currently in */
-    int current_slot = layer - layer_slide_window_start;
-
-    /* Check if we need to scroll */
-    bool need_scroll = false;
-    int new_window_start = layer_slide_window_start;
-
-    if (current_slot < SLIDE_LARGE_ZONE_START) {
-        /* Layer moving left of large zone - scroll left */
-        new_window_start = layer - SLIDE_LARGE_ZONE_START;
-        need_scroll = true;
-    } else if (current_slot > SLIDE_LARGE_ZONE_END) {
-        /* Layer moving right of large zone - scroll right */
-        new_window_start = layer - SLIDE_LARGE_ZONE_END;
-        need_scroll = true;
-    }
-
-    /* DON'T clamp to 0 - allow negative values for edge layers (0, 1, 2) */
-
-    /* Calculate scroll amount (number of slots shifted) */
-    int scroll_slots = 0;
-    if (need_scroll) {
-        scroll_slots = new_window_start - layer_slide_window_start;
-        layer_slide_window_start = new_window_start;
-    }
-
-    /* Update all labels with correct content and styling */
-    for (int i = 0; i < SLIDE_VISIBLE_COUNT; i++) {
-        if (!layer_slide_labels[i]) continue;
-
-        int layer_num = layer_slide_window_start + i;
-        bool is_active = (layer_num == layer && layer_num >= 0);
-
-        /* Update text */
-        char text[8];
-        if (layer_num >= 0) {
-            snprintf(text, sizeof(text), "%d", layer_num);
-        } else {
-            text[0] = '\0';  /* Empty for negative */
-        }
-        lv_label_set_text(layer_slide_labels[i], text);
-
-        /* Update styling with gradient */
-        if (layer_num < 0) {
-            /* Negative layer = invisible */
-            lv_obj_set_style_text_opa(layer_slide_labels[i], LV_OPA_TRANSP, 0);
-        } else if (is_active) {
-            /* Active layer = Hue-based color, full opacity */
-            lv_obj_set_style_text_color(layer_slide_labels[i],
-                get_slide_layer_color(layer_num, ds_layer_slide_max), 0);
-            lv_obj_set_style_text_opa(layer_slide_labels[i], LV_OPA_COVER, 0);
-
-            /* Pulse animation on active layer change */
-            if (animate) {
-                start_pulse_anim(layer_slide_labels[i]);
+    char clean[8];
+    size_t j = 0;
+    if (layer_name) {
+        for (size_t i = 0; i < 4 && layer_name[i] != '\0' && j < sizeof(clean) - 1; i++) {
+            unsigned char c = (unsigned char)layer_name[i];
+            if (c == ' ' || c < 0x20 || c >= 0x7F) {
+                continue;
             }
+            clean[j++] = (char)toupper(c);
+        }
+    }
+    clean[j] = '\0';
+
+    if (j == 0) {
+        snprintf(out, out_size, "L%d", layer);
+    } else {
+        snprintf(out, out_size, "%s", clean);
+    }
+}
+
+/* Create layer name label and circular indicator dots */
+static void create_layer_name_widgets(lv_obj_t *parent) {
+    layer_name_label = lv_label_create(parent);
+    lv_obj_set_style_text_font(layer_name_label, &DINishExpanded_Light_36, 0);
+    lv_obj_set_style_text_color(layer_name_label, get_layer_color(0), 0);
+    lv_obj_set_style_text_opa(layer_name_label, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_align(layer_name_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text_static(layer_name_label, stbuf_layer_name);
+    lv_obj_align(layer_name_label, LV_ALIGN_TOP_MID, 0, 80);
+
+    int num_layers = ds_max_layers;
+    if (num_layers < 1) num_layers = 1;
+    if (num_layers > 10) num_layers = 10;
+    layer_dot_count = num_layers;
+
+    for (int i = 0; i < 10; i++) {
+        layer_dots[i] = lv_obj_create(parent);
+        lv_obj_remove_style_all(layer_dots[i]);
+        lv_obj_set_style_radius(layer_dots[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(layer_dots[i], 0, 0);
+        lv_obj_set_style_pad_all(layer_dots[i], 0, 0);
+        if (i >= num_layers) {
+            lv_obj_add_flag(layer_dots[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+/* Destroy layer name label and indicator dots */
+static void destroy_layer_name_widgets(void) {
+    if (layer_name_label) {
+        lv_anim_del(layer_name_label, NULL);
+        lv_obj_del(layer_name_label);
+        layer_name_label = NULL;
+    }
+    for (int i = 0; i < 10; i++) {
+        if (layer_dots[i]) {
+            lv_obj_del(layer_dots[i]);
+            layer_dots[i] = NULL;
+        }
+    }
+    layer_dot_count = 0;
+}
+
+/* Update layer name text, color, and indicator dots */
+static void update_layer_name_widgets(int layer, const char *layer_name, bool animate) {
+    char prev_text[8];
+    strncpy(prev_text, stbuf_layer_name, sizeof(prev_text) - 1);
+    prev_text[sizeof(prev_text) - 1] = '\0';
+
+    format_layer_name(layer, layer_name, stbuf_layer_name, sizeof(stbuf_layer_name));
+    strncpy(cached_layer_name, stbuf_layer_name, sizeof(cached_layer_name) - 1);
+    cached_layer_name[sizeof(cached_layer_name) - 1] = '\0';
+
+    if (current_screen != SCREEN_MAIN || !layer_name_label) {
+        return;
+    }
+
+    bool is_placeholder = (strcmp(stbuf_layer_name, "---") == 0);
+    lv_color_t active_color = is_placeholder
+        ? lv_color_make(0x80, 0x80, 0x80)
+        : get_layer_color(layer);
+
+    lv_obj_set_style_text_color(layer_name_label, active_color, 0);
+    lv_label_set_text_static(layer_name_label, stbuf_layer_name);
+    lv_obj_align(layer_name_label, LV_ALIGN_TOP_MID, 0, 80);
+
+    if (animate && (last_active_layer != layer || strcmp(prev_text, stbuf_layer_name) != 0)) {
+        start_layer_pulse_anim(layer_name_label);
+    }
+
+    int num_layers = ds_max_layers;
+    if (num_layers < 1) num_layers = 1;
+    if (num_layers > 10) num_layers = 10;
+    layer_dot_count = num_layers;
+
+    int spacing = 16;
+    int first_cx = 140 - ((num_layers - 1) * spacing / 2);
+
+    for (int i = 0; i < 10; i++) {
+        if (!layer_dots[i]) continue;
+
+        if (i >= num_layers) {
+            lv_obj_add_flag(layer_dots[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+
+        lv_obj_clear_flag(layer_dots[i], LV_OBJ_FLAG_HIDDEN);
+        int cx = first_cx + (i * spacing);
+        bool is_active = (!is_placeholder && i == layer);
+        if (is_active) {
+            lv_obj_set_size(layer_dots[i], 8, 8);
+            lv_obj_set_pos(layer_dots[i], cx - 4, 125);
+            lv_obj_set_style_bg_color(layer_dots[i], active_color, 0);
+            lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
         } else {
-            /* Inactive = gray with gradient opacity based on slot position */
-            lv_obj_set_style_text_color(layer_slide_labels[i], lv_color_make(80, 80, 80), 0);
-            lv_obj_set_style_text_opa(layer_slide_labels[i], get_slide_slot_opa(i), 0);
+            lv_obj_set_size(layer_dots[i], 6, 6);
+            lv_obj_set_pos(layer_dots[i], cx - 3, 126);
+            lv_obj_set_style_bg_color(layer_dots[i], lv_color_make(55, 55, 55), 0);
+            lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
         }
     }
+}
 
-    /* Set correct positions for all labels */
-    slide_reset_positions();
+void display_update_layer_with_name(int layer, const char *layer_name) {
+    if (layer < 0 || layer > 255) return;
 
-    /* Apply scroll animation if scrolling occurred */
-    if (need_scroll && animate && scroll_slots != 0) {
-        /* Calculate scroll offset in pixels */
-        int scroll_offset = scroll_slots * SLIDE_SLOT_SPACING;
-
-        /* Animate all labels from offset position to final position */
-        for (int i = 0; i < SLIDE_VISIBLE_COUNT; i++) {
-            if (!layer_slide_labels[i]) continue;
-
-            /* Cancel any existing translate animation */
-            lv_anim_del(layer_slide_labels[i], slide_scroll_anim_cb);
-
-            /* Start from offset position and animate to 0 (final position) */
-            lv_anim_t anim;
-            lv_anim_init(&anim);
-            lv_anim_set_var(&anim, layer_slide_labels[i]);
-            lv_anim_set_exec_cb(&anim, slide_scroll_anim_cb);
-            lv_anim_set_values(&anim, scroll_offset, 0);
-            lv_anim_set_time(&anim, 150);
-            lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
-            lv_anim_start(&anim);
-        }
-    }
-
-    LOG_DBG("Slide update: layer=%d, window_start=%d, slot=%d, scroll=%d",
-            layer, layer_slide_window_start, layer - layer_slide_window_start, scroll_slots);
+    active_layer = layer;
+    update_layer_name_widgets(layer, layer_name, true);
+    last_active_layer = layer;
 }
 
 void display_update_layer(int layer) {
-    if (layer < 0 || layer > 255) return;
-
-    int prev_layer = active_layer;
-    active_layer = layer;  /* Always cache the value */
-
-    /* Only update UI when on main screen */
-    if (current_screen != SCREEN_MAIN) {
-        return;
-    }
-
-    /* ========== Slide Mode ========== */
-    if (ds_layer_slide_mode) {
-        /* Slide mode: just update the slide display, it handles everything */
-        bool animate = (prev_layer != layer);
-        update_layer_slide_display(layer, animate);
-        last_active_layer = layer;
-        return;
-    }
-
-    /* ========== Fixed Mode (original behavior) ========== */
-    bool should_be_over_max = (layer >= ds_max_layers);
-    int layer_y = 105;  /* Y position for layer widgets */
-
-    /* Determine slide direction based on layer change */
-    bool going_up = (layer > prev_layer);  /* Layer increasing = slide from right */
-
-    /* Mode transition: normal -> over-max */
-    if (should_be_over_max && !layer_mode_over_max) {
-        layer_mode_over_max = true;
-
-        /* Slide-out layer list to left (animation callback will delete) */
-        for (int i = 0; i < 10; i++) {
-            if (layer_labels[i]) {
-                start_slide_out_x_anim(layer_labels[i], true);  /* to_left = true */
-                layer_labels[i] = NULL;
-            }
-        }
-
-        /* Create over-max widget with slide-in from right */
-        if (screen_obj) {
-            create_over_max_widget(screen_obj, layer, layer_y);
-            start_slide_in_x_anim(layer_over_max_label, true);  /* from_right = true */
-        }
-    }
-    /* Mode transition: over-max -> normal */
-    else if (!should_be_over_max && layer_mode_over_max) {
-        layer_mode_over_max = false;
-
-        /* Slide-out over-max widget to right (animation callback will delete) */
-        if (layer_over_max_label) {
-            start_slide_out_x_anim(layer_over_max_label, false);  /* to_left = false */
-            layer_over_max_label = NULL;
-        }
-
-        /* Create layer list with slide-in from left */
-        if (screen_obj) {
-            create_layer_list_widgets(screen_obj, layer_y);
-            start_layer_list_slide_in();
-        }
-    }
-    /* Update within over-max mode */
-    else if (layer_mode_over_max) {
-        if (prev_layer != layer && screen_obj) {
-            /* Slide out old number, slide in new number */
-            if (layer_over_max_label) {
-                /* Slide out: going_up = slide to left, going_down = slide to right */
-                start_slide_out_x_anim(layer_over_max_label, going_up);
-                layer_over_max_label = NULL;
-            }
-
-            /* Create new label and slide in from opposite direction */
-            create_over_max_widget(screen_obj, layer, layer_y);
-            start_slide_in_x_anim(layer_over_max_label, going_up);  /* from_right if going_up */
-        }
-    }
-    else {
-        /* Update normal layer list - just update colors, pulse on active */
-        for (int i = 0; i < ds_max_layers && i < 10 && layer_labels[i]; i++) {
-            if (i == active_layer) {
-                lv_obj_set_style_text_color(layer_labels[i], get_layer_color(i), 0);
-                lv_obj_set_style_text_opa(layer_labels[i], LV_OPA_COVER, 0);
-
-                /* Pulse animation on active layer change */
-                if (prev_layer != layer) {
-                    start_pulse_anim(layer_labels[i]);
-                }
-            } else {
-                lv_obj_set_style_text_color(layer_labels[i], lv_color_make(40, 40, 40), 0);
-                lv_obj_set_style_text_opa(layer_labels[i], LV_OPA_30, 0);
-            }
-        }
-    }
-
-    last_active_layer = layer;
+    display_update_layer_with_name(layer, cached_layer_name);
 }
 
 void display_update_wpm(int wpm) {
@@ -1833,22 +1412,6 @@ void display_update_signal(int8_t rssi_val, float rate) {
 static void destroy_main_screen_widgets(void) {
     LOG_INF("Destroying main screen widgets...");
 
-    /* Cancel any running layer animations BEFORE deleting objects */
-    for (int i = 0; i < 10; i++) {
-        if (layer_labels[i]) {
-            lv_anim_del(layer_labels[i], NULL);  /* Cancel all animations on this object */
-        }
-    }
-    if (layer_over_max_label) {
-        lv_anim_del(layer_over_max_label, NULL);
-    }
-    /* Cancel slide mode animations */
-    for (int i = 0; i < SLIDE_VISIBLE_COUNT; i++) {
-        if (layer_slide_labels[i]) {
-            lv_anim_del(layer_slide_labels[i], NULL);
-        }
-    }
-
     if (rate_label) { lv_obj_del(rate_label); rate_label = NULL; }
     if (rssi_label) { lv_obj_del(rssi_label); rssi_label = NULL; }
     if (rssi_bar) { lv_obj_del(rssi_bar); rssi_bar = NULL; }
@@ -1863,15 +1426,7 @@ static void destroy_main_screen_widgets(void) {
         if (kb_bat_bar[i]) { lv_obj_del(kb_bat_bar[i]); kb_bat_bar[i] = NULL; }
     }
     if (modifier_label) { lv_obj_del(modifier_label); modifier_label = NULL; }
-    for (int i = 0; i < 10; i++) {
-        if (layer_labels[i]) { lv_obj_del(layer_labels[i]); layer_labels[i] = NULL; }
-    }
-    if (layer_over_max_label) { lv_obj_del(layer_over_max_label); layer_over_max_label = NULL; }
-    /* Delete slide mode widgets */
-    for (int i = 0; i < SLIDE_VISIBLE_COUNT; i++) {
-        if (layer_slide_labels[i]) { lv_obj_del(layer_slide_labels[i]); layer_slide_labels[i] = NULL; }
-    }
-    if (layer_title_label) { lv_obj_del(layer_title_label); layer_title_label = NULL; }
+    destroy_layer_name_widgets();
     if (ble_profile_label) { lv_obj_del(ble_profile_label); ble_profile_label = NULL; }
     if (transport_label) { lv_obj_del(transport_label); transport_label = NULL; }
     if (wpm_value_label) { lv_obj_del(wpm_value_label); wpm_value_label = NULL; }
@@ -1881,7 +1436,6 @@ static void destroy_main_screen_widgets(void) {
     if (device_name_label) { lv_obj_del(device_name_label); device_name_label = NULL; }
 
     /* Reset state for proper reinitialization */
-    layer_mode_over_max = false;
     active_battery_count = 0;  /* Force reposition on next update */
 
     LOG_INF("Main screen widgets destroyed");
@@ -1944,24 +1498,7 @@ static void create_main_screen_widgets(void) {
     lv_label_set_text(ble_profile_label, "");  /* Hidden - integrated */
     lv_obj_align(ble_profile_label, LV_ALIGN_TOP_RIGHT, -8, 78);
 
-    layer_title_label = lv_label_create(screen_obj);
-    lv_obj_set_style_text_font(layer_title_label, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(layer_title_label, lv_color_make(160, 160, 160), 0);
-    lv_label_set_text(layer_title_label, "Layer");
-    lv_obj_align(layer_title_label, LV_ALIGN_TOP_MID, 0, 82);  /* 3px up */
-
-    /* Create layer display - slide mode OR fixed mode (list/over-max) */
-    if (ds_layer_slide_mode) {
-        /* Slide mode: create 7-slot dial display */
-        create_layer_slide_widgets(screen_obj, 105);
-        layer_mode_over_max = false;  /* Not used in slide mode */
-    } else if (active_layer >= ds_max_layers) {
-        layer_mode_over_max = true;
-        create_over_max_widget(screen_obj, active_layer, 105);
-    } else {
-        layer_mode_over_max = false;
-        create_layer_list_widgets(screen_obj, 105);
-    }
+    create_layer_name_widgets(screen_obj);
 
     modifier_label = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(modifier_label, &NerdFonts_Regular_40, 0);
@@ -2074,7 +1611,7 @@ static void create_main_screen_widgets(void) {
     display_update_scanner_battery(scanner_battery);
     display_update_wpm(wpm_value);
     display_update_connection(usb_ready, ble_connected, ble_bonded, ble_profile);
-    display_update_layer(active_layer);
+    update_layer_name_widgets(active_layer, cached_layer_name, false);
     display_update_modifiers(cached_modifiers);
 
     /* Force battery widget reposition based on cached values */
