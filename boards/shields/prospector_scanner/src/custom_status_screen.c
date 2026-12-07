@@ -120,6 +120,7 @@ void display_update_connection(bool usb_rdy, bool ble_conn, bool ble_bond, int p
 void display_update_modifiers(uint8_t mods);
 void display_update_keyboard_battery_4(int bat0, int bat1, int bat2, int bat3);
 void display_update_scanner_battery(int level);
+void display_update_signal(int8_t rssi_val, float rate);
 
 /* Custom slider state for inverted drag handling */
 /* Due to 180° touch panel rotation, LVGL X decreases when user drags right */
@@ -246,6 +247,46 @@ static lv_obj_t *km_key_labels[KM_KEY_COUNT] = {NULL};
 static int last_grid_layer = -1;
 static uint8_t last_grid_mods = 0xFF;
 static bool last_grid_scanning = true;
+
+/* Main screen render caches (skip redundant LVGL invalidations / SPI flushes) */
+static char last_rendered_device_name[32] = "";
+static int last_rendered_layer = -1;
+static int last_rendered_dot_count = -1;
+static char last_rendered_layer_name[8] = "";
+static int last_rendered_wpm = -1;
+static bool last_rendered_conn_valid = false;
+static bool last_rendered_usb = false;
+static bool last_rendered_ble_conn = false;
+static bool last_rendered_ble_bond = false;
+static int last_rendered_profile = -1;
+static uint8_t last_rendered_mod_bits = 0xFF;
+static int last_rendered_kb_bat[MAX_KB_BATTERIES] = {-1, -1, -1, -1};
+static bool last_rendered_kb_bat_valid = false;
+static int8_t last_rendered_rssi = -127;
+static bool last_rendered_rssi_valid = false;
+
+static void reset_main_screen_render_cache(void) {
+    last_grid_layer = -1;
+    last_grid_mods = 0xFF;
+    last_grid_scanning = true;
+    last_rendered_device_name[0] = '\0';
+    last_rendered_layer = -1;
+    last_rendered_dot_count = -1;
+    last_rendered_layer_name[0] = '\0';
+    last_rendered_wpm = -1;
+    last_rendered_conn_valid = false;
+    last_rendered_usb = false;
+    last_rendered_ble_conn = false;
+    last_rendered_ble_bond = false;
+    last_rendered_profile = -1;
+    last_rendered_mod_bits = 0xFF;
+    for (int i = 0; i < MAX_KB_BATTERIES; i++) {
+        last_rendered_kb_bat[i] = -1;
+    }
+    last_rendered_kb_bat_valid = false;
+    last_rendered_rssi = -127;
+    last_rendered_rssi_valid = false;
+}
 
 /* Bottom modifier badges (C, A, G, S) */
 static lv_obj_t *mod_badges[4] = {NULL};
@@ -548,13 +589,7 @@ static void pending_update_timer_cb(lv_timer_t *timer) {
 
     /* Check for pending signal update (separate from main data, updates at 1Hz) */
     if (scanner_is_signal_pending()) {
-        int8_t sig_rssi = scanner_signal_rssi;
-        rssi = sig_rssi;
-
-        if (rssi_label) {
-            snprintf(stbuf_rssi, sizeof(stbuf_rssi), "%ddBm", sig_rssi);
-            lv_label_set_text_static(rssi_label, stbuf_rssi);
-        }
+        display_update_signal(scanner_signal_rssi, 0.0f);
     }
 
     /* Check for pending scanner battery update */
@@ -653,7 +688,11 @@ void display_update_device_name(const char *name) {
         strncpy(cached_device_name, name, sizeof(cached_device_name) - 1);
         cached_device_name[sizeof(cached_device_name) - 1] = '\0';
     }
-    if (device_name_label && name) {
+    if (device_name_label && name &&
+        strcmp(last_rendered_device_name, cached_device_name) != 0) {
+        strncpy(last_rendered_device_name, cached_device_name,
+                sizeof(last_rendered_device_name) - 1);
+        last_rendered_device_name[sizeof(last_rendered_device_name) - 1] = '\0';
         lv_label_set_text_static(device_name_label, cached_device_name);
     }
 }
@@ -737,6 +776,10 @@ static void format_layer_name(int layer, const char *layer_name, char *out, size
 #define KM_BAT_STEP_X4       33
 #define KM_MOD_X0            150
 #define KM_MOD_STEP_X        16
+#define KM_DIVIDER_HEX       0x3B4559
+#define KM_DEVNAME_HEX       0xCBD5E1
+#define KM_RSSI_HEX          0x94A3B8
+#define KM_MOD_INACTIVE_HEX  0x475569
 #else
 #define KM_SCREEN_W          280
 #define KM_BAR_PAD_X         6
@@ -750,6 +793,10 @@ static void format_layer_name(int layer, const char *layer_name, char *out, size
 #define KM_BAT_STEP_X4       31
 #define KM_MOD_X0            132
 #define KM_MOD_STEP_X        14
+#define KM_DIVIDER_HEX       0x262626
+#define KM_DEVNAME_HEX       0xA0A0A0
+#define KM_RSSI_HEX          0x666666
+#define KM_MOD_INACTIVE_HEX  0x333333
 #endif
 
 /* Top bar: compact layer name + circular indicator dots */
@@ -920,6 +967,47 @@ static void update_keymap_grid(int layer, uint8_t mods, bool is_scanning) {
         lv_color_t border;
         lv_color_t fg;
 
+#if IS_ENABLED(CONFIG_ILI9341)
+        /* High-contrast palette tuned for 2.8" TN ILI9341 panel */
+        if (is_scanning) {
+            bg = lv_color_hex(0x111622);
+            border = lv_color_hex(0x334155);
+            fg = lv_color_hex(0x94A3B8);
+        } else if ((entry->mod_mask & mod_bits) != 0) {
+            bg = lv_color_hex(0x0284C7);
+            border = lv_color_hex(0x7DD3FC);
+            fg = lv_color_white();
+        } else {
+            switch (entry->kind) {
+                case KM_TRANS:
+                    bg = lv_color_hex(0x000000);
+                    border = lv_color_hex(0x262E3D);
+                    fg = lv_color_hex(0x64748B);
+                    break;
+                case KM_MOD:
+                    bg = lv_color_hex(0x172B4D);
+                    border = lv_color_hex(0x3B82F6);
+                    fg = lv_color_hex(0xBAE6FD);
+                    break;
+                case KM_LAYER:
+                    bg = lv_color_hex(0x2B2212);
+                    border = (grid_layer == 0) ? lv_color_hex(0xF59E0B) : layer_accent;
+                    fg = lv_color_hex(0xFEF08A);
+                    break;
+                case KM_ACTION:
+                    bg = lv_color_hex(0x112E2A);
+                    border = lv_color_hex(0x10B981);
+                    fg = lv_color_hex(0xA7F3D0);
+                    break;
+                case KM_NORMAL:
+                default:
+                    bg = lv_color_hex(0x1B2230);
+                    border = lv_color_hex(0x4B5B78);
+                    fg = lv_color_white();
+                    break;
+            }
+        }
+#else
         if (is_scanning) {
             bg = lv_color_hex(0x0D0F14);
             border = lv_color_hex(0x1F2430);
@@ -958,6 +1046,7 @@ static void update_keymap_grid(int layer, uint8_t mods, bool is_scanning) {
                     break;
             }
         }
+#endif
 
         lv_obj_set_style_bg_color(box, bg, 0);
         lv_obj_set_style_border_color(box, border, 0);
@@ -983,42 +1072,51 @@ static void update_layer_name_widgets(int layer, const char *layer_name, bool an
     }
 
     bool is_placeholder = (strcmp(stbuf_layer_name, "---") == 0);
-    lv_color_t active_color = is_placeholder
-        ? lv_color_make(0x80, 0x80, 0x80)
-        : get_layer_color(layer);
+    if (layer != last_rendered_layer || ds_max_layers != last_rendered_dot_count ||
+        strcmp(stbuf_layer_name, last_rendered_layer_name) != 0) {
+        last_rendered_layer = layer;
+        last_rendered_dot_count = ds_max_layers;
+        strncpy(last_rendered_layer_name, stbuf_layer_name,
+                sizeof(last_rendered_layer_name) - 1);
+        last_rendered_layer_name[sizeof(last_rendered_layer_name) - 1] = '\0';
 
-    lv_obj_set_style_text_color(layer_name_label, active_color, 0);
-    lv_label_set_text_static(layer_name_label, stbuf_layer_name);
+        lv_color_t active_color = is_placeholder
+            ? lv_color_make(0x80, 0x80, 0x80)
+            : get_layer_color(layer);
 
-    int num_layers = ds_max_layers;
-    if (num_layers < 1) num_layers = 1;
-    if (num_layers > 10) num_layers = 10;
-    layer_dot_count = num_layers;
+        lv_obj_set_style_text_color(layer_name_label, active_color, 0);
+        lv_label_set_text_static(layer_name_label, stbuf_layer_name);
 
-    int spacing = KM_LAYER_DOTS_STEP;
-    int first_cx = KM_LAYER_DOTS_X0;
+        int num_layers = ds_max_layers;
+        if (num_layers < 1) num_layers = 1;
+        if (num_layers > 10) num_layers = 10;
+        layer_dot_count = num_layers;
 
-    for (int i = 0; i < 10; i++) {
-        if (!layer_dots[i]) continue;
+        int spacing = KM_LAYER_DOTS_STEP;
+        int first_cx = KM_LAYER_DOTS_X0;
 
-        if (i >= num_layers) {
-            lv_obj_add_flag(layer_dots[i], LV_OBJ_FLAG_HIDDEN);
-            continue;
-        }
+        for (int i = 0; i < 10; i++) {
+            if (!layer_dots[i]) continue;
 
-        lv_obj_clear_flag(layer_dots[i], LV_OBJ_FLAG_HIDDEN);
-        int cx = first_cx + (i * spacing);
-        bool is_active = (!is_placeholder && i == layer);
-        if (is_active) {
-            lv_obj_set_size(layer_dots[i], 7, 7);
-            lv_obj_set_pos(layer_dots[i], cx - 3, 9);
-            lv_obj_set_style_bg_color(layer_dots[i], active_color, 0);
-            lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
-        } else {
-            lv_obj_set_size(layer_dots[i], 5, 5);
-            lv_obj_set_pos(layer_dots[i], cx - 2, 10);
-            lv_obj_set_style_bg_color(layer_dots[i], lv_color_make(55, 55, 55), 0);
-            lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
+            if (i >= num_layers) {
+                lv_obj_add_flag(layer_dots[i], LV_OBJ_FLAG_HIDDEN);
+                continue;
+            }
+
+            lv_obj_clear_flag(layer_dots[i], LV_OBJ_FLAG_HIDDEN);
+            int cx = first_cx + (i * spacing);
+            bool is_active = (!is_placeholder && i == layer);
+            if (is_active) {
+                lv_obj_set_size(layer_dots[i], 7, 7);
+                lv_obj_set_pos(layer_dots[i], cx - 3, 9);
+                lv_obj_set_style_bg_color(layer_dots[i], active_color, 0);
+                lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
+            } else {
+                lv_obj_set_size(layer_dots[i], 5, 5);
+                lv_obj_set_pos(layer_dots[i], cx - 2, 10);
+                lv_obj_set_style_bg_color(layer_dots[i], lv_color_make(55, 55, 55), 0);
+                lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
+            }
         }
     }
 
@@ -1038,7 +1136,8 @@ void display_update_layer(int layer) {
 
 void display_update_wpm(int wpm) {
     wpm_value = wpm;  /* Cache for screen transitions */
-    if (wpm_value_label) {
+    if (wpm_value_label && wpm != last_rendered_wpm) {
+        last_rendered_wpm = wpm;
         snprintf(stbuf_wpm, sizeof(stbuf_wpm), "%dw", wpm);
         lv_label_set_text_static(wpm_value_label, stbuf_wpm);
     }
@@ -1050,7 +1149,18 @@ void display_update_connection(bool usb_rdy, bool ble_conn, bool ble_bond, int p
     ble_bonded = ble_bond;
     ble_profile = profile;
 
-    if (transport_label) {
+    if (transport_label &&
+        (!last_rendered_conn_valid ||
+         usb_rdy != last_rendered_usb ||
+         ble_conn != last_rendered_ble_conn ||
+         ble_bond != last_rendered_ble_bond ||
+         profile != last_rendered_profile)) {
+        last_rendered_conn_valid = true;
+        last_rendered_usb = usb_rdy;
+        last_rendered_ble_conn = ble_conn;
+        last_rendered_ble_bond = ble_bond;
+        last_rendered_profile = profile;
+
         if (usb_ready) {
             snprintf(stbuf_transport, sizeof(stbuf_transport), "#ffffff USB#");
         } else {
@@ -1074,12 +1184,15 @@ void display_update_modifiers(uint8_t mods) {
     uint8_t mod_bits = normalize_mod_bits(mods);
     static const uint8_t badge_bits[4] = {KM_MOD_CTL, KM_MOD_ALT, KM_MOD_GUI, KM_MOD_SHF};
 
-    for (int i = 0; i < 4; i++) {
-        if (mod_badges[i]) {
-            lv_color_t col = (mod_bits & badge_bits[i])
-                ? lv_color_hex(0x38BDF8)
-                : lv_color_hex(0x333333);
-            lv_obj_set_style_text_color(mod_badges[i], col, 0);
+    if (mod_bits != last_rendered_mod_bits) {
+        last_rendered_mod_bits = mod_bits;
+        for (int i = 0; i < 4; i++) {
+            if (mod_badges[i]) {
+                lv_color_t col = (mod_bits & badge_bits[i])
+                    ? lv_color_hex(0x38BDF8)
+                    : lv_color_hex(KM_MOD_INACTIVE_HEX);
+                lv_obj_set_style_text_color(mod_badges[i], col, 0);
+            }
         }
     }
 
@@ -1090,11 +1203,21 @@ void display_update_keyboard_battery_4(int bat0, int bat1, int bat2, int bat3) {
     static const char *const slot_tags[MAX_KB_BATTERIES] = {"L", "R", "A1", "A2"};
     int values[MAX_KB_BATTERIES] = {bat0, bat1, bat2, bat3};
 
-    int count = 0;
     for (int i = 0; i < MAX_KB_BATTERIES; i++) {
         battery_values[i] = values[i];
+    }
+
+    if (last_rendered_kb_bat_valid && active_battery_count != -1 &&
+        memcmp(values, last_rendered_kb_bat, sizeof(last_rendered_kb_bat)) == 0) {
+        return;
+    }
+
+    int count = 0;
+    for (int i = 0; i < MAX_KB_BATTERIES; i++) {
+        last_rendered_kb_bat[i] = values[i];
         if (values[i] > 0) count++;
     }
+    last_rendered_kb_bat_valid = true;
     active_battery_count = count;
 
     int show_slots = (count <= 2) ? 2 : count;
@@ -1157,7 +1280,9 @@ void display_update_signal(int8_t rssi_val, float rate) {
     ARG_UNUSED(rate);
     rssi = rssi_val;
 
-    if (rssi_label) {
+    if (rssi_label && (!last_rendered_rssi_valid || last_rendered_rssi != rssi_val)) {
+        last_rendered_rssi_valid = true;
+        last_rendered_rssi = rssi_val;
         snprintf(stbuf_rssi, sizeof(stbuf_rssi), "%ddBm", rssi_val);
         lv_label_set_text_static(rssi_label, stbuf_rssi);
     }
@@ -1167,6 +1292,7 @@ void display_update_signal(int8_t rssi_val, float rate) {
 
 static void create_main_screen_widgets_on(lv_obj_t *parent) {
     static const char *const mod_badge_chars[4] = {"C", "A", "G", "S"};
+    reset_main_screen_render_cache();
 
     /* ===== Top Bar (y=0..27) ===== */
     create_layer_name_widgets(parent);
@@ -1206,7 +1332,7 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     lv_obj_remove_style_all(top_divider);
     lv_obj_set_size(top_divider, KM_SCREEN_W, 1);
     lv_obj_set_pos(top_divider, 0, 27);
-    lv_obj_set_style_bg_color(top_divider, lv_color_hex(0x262626), 0);
+    lv_obj_set_style_bg_color(top_divider, lv_color_hex(KM_DIVIDER_HEX), 0);
     lv_obj_set_style_bg_opa(top_divider, LV_OPA_COVER, 0);
 
     /* ===== Center: 38-Key Totem Map (y=31..194) ===== */
@@ -1217,7 +1343,7 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     lv_obj_remove_style_all(bottom_divider);
     lv_obj_set_size(bottom_divider, KM_SCREEN_W, 1);
     lv_obj_set_pos(bottom_divider, 0, 200);
-    lv_obj_set_style_bg_color(bottom_divider, lv_color_hex(0x262626), 0);
+    lv_obj_set_style_bg_color(bottom_divider, lv_color_hex(KM_DIVIDER_HEX), 0);
     lv_obj_set_style_bg_opa(bottom_divider, LV_OPA_COVER, 0);
 
     for (int i = 0; i < MAX_KB_BATTERIES; i++) {
@@ -1247,21 +1373,21 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     for (int i = 0; i < 4; i++) {
         mod_badges[i] = lv_label_create(parent);
         lv_obj_set_style_text_font(mod_badges[i], &lv_font_montserrat_12, 0);
-        lv_obj_set_style_text_color(mod_badges[i], lv_color_hex(0x333333), 0);
+        lv_obj_set_style_text_color(mod_badges[i], lv_color_hex(KM_MOD_INACTIVE_HEX), 0);
         lv_label_set_text_static(mod_badges[i], mod_badge_chars[i]);
         lv_obj_set_pos(mod_badges[i], KM_MOD_X0 + i * KM_MOD_STEP_X, 212);
     }
 
     device_name_label = lv_label_create(parent);
     lv_obj_set_style_text_font(device_name_label, &lv_font_montserrat_10, 0);
-    lv_obj_set_style_text_color(device_name_label, lv_color_hex(0xA0A0A0), 0);
+    lv_obj_set_style_text_color(device_name_label, lv_color_hex(KM_DEVNAME_HEX), 0);
     lv_obj_set_style_text_align(device_name_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text_static(device_name_label, cached_device_name);
     lv_obj_align(device_name_label, LV_ALIGN_TOP_RIGHT, -KM_BAR_PAD_X, 205);
 
     rssi_label = lv_label_create(parent);
     lv_obj_set_style_text_font(rssi_label, &lv_font_montserrat_10, 0);
-    lv_obj_set_style_text_color(rssi_label, lv_color_hex(0x666666), 0);
+    lv_obj_set_style_text_color(rssi_label, lv_color_hex(KM_RSSI_HEX), 0);
     lv_obj_set_style_text_align(rssi_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text_static(rssi_label, stbuf_rssi);
     lv_obj_align(rssi_label, LV_ALIGN_TOP_RIGHT, -KM_BAR_PAD_X, 221);
@@ -1289,6 +1415,7 @@ static void destroy_main_screen_widgets(void) {
     if (scanner_bat_icon) { lv_obj_del(scanner_bat_icon); scanner_bat_icon = NULL; }
 
     active_battery_count = 0;
+    reset_main_screen_render_cache();
     LOG_INF("Main screen widgets destroyed");
 }
 
