@@ -24,7 +24,7 @@
     pwmleds {
         compatible = "pwm-leds";
         backlight: backlight {
-            pwms = <&pwm0 0 PWM_USEC(100) PWM_POLARITY_NORMAL>;
+            pwms = <&pwm0 0 PWM_USEC(500) PWM_POLARITY_NORMAL>;
             label = "Backlight";
         };
     };
@@ -118,9 +118,6 @@
             pumpratioctrl = [20];
             enable3g = [00];
             gamset = [01];
-            ifmode = [00];
-            ifctl = [01 00 00];
-            etmod = [07];
             frmctr1 = [00 18];
             disctrl = [08 82 27 04];
             pwctrl1 = [23];
