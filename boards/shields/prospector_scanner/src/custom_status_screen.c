@@ -201,9 +201,13 @@ static void set_pwm_brightness(uint8_t brightness) {
     if (brightness < 1) {
         brightness = 1;
     }
+#if IS_ENABLED(CONFIG_ILI9341)
+    uint8_t pwm_value = brightness;        /* Active-HIGH LED pin on 2.8" ILI9341 */
+#else
     /* INVERT: Backlight circuit is inverted (100% PWM = dark, 0% = bright)
      * So we invert: user's 100% brightness → 0% PWM duty, 1% brightness → 99% PWM */
     uint8_t pwm_value = 100 - brightness;
+#endif
     int ret = led_set_brightness(backlight_dev, 0, pwm_value);
     if (ret < 0) {
         LOG_ERR("Failed to set brightness: %d", ret);
@@ -720,6 +724,34 @@ static void format_layer_name(int layer, const char *layer_name, char *out, size
     }
 }
 
+#if IS_ENABLED(CONFIG_ILI9341)
+#define KM_SCREEN_W          320
+#define KM_BAR_PAD_X         8
+#define KM_LAYER_NAME_X      8
+#define KM_LAYER_DOTS_X0     84
+#define KM_LAYER_DOTS_STEP   12
+#define KM_WPM_X             182
+#define KM_BAT_SLOT_W2       60
+#define KM_BAT_STEP_X2       66
+#define KM_BAT_SLOT_W4       30
+#define KM_BAT_STEP_X4       33
+#define KM_MOD_X0            150
+#define KM_MOD_STEP_X        16
+#else
+#define KM_SCREEN_W          280
+#define KM_BAR_PAD_X         6
+#define KM_LAYER_NAME_X      6
+#define KM_LAYER_DOTS_X0     72
+#define KM_LAYER_DOTS_STEP   10
+#define KM_WPM_X             152
+#define KM_BAT_SLOT_W2       54
+#define KM_BAT_STEP_X2       60
+#define KM_BAT_SLOT_W4       28
+#define KM_BAT_STEP_X4       31
+#define KM_MOD_X0            132
+#define KM_MOD_STEP_X        14
+#endif
+
 /* Top bar: compact layer name + circular indicator dots */
 static void create_layer_name_widgets(lv_obj_t *parent) {
     layer_name_label = lv_label_create(parent);
@@ -727,7 +759,7 @@ static void create_layer_name_widgets(lv_obj_t *parent) {
     lv_obj_set_style_text_color(layer_name_label, get_layer_color(0), 0);
     lv_obj_set_style_text_opa(layer_name_label, LV_OPA_COVER, 0);
     lv_label_set_text_static(layer_name_label, stbuf_layer_name);
-    lv_obj_set_pos(layer_name_label, 6, 4);
+    lv_obj_set_pos(layer_name_label, KM_LAYER_NAME_X, 4);
 
     int num_layers = ds_max_layers;
     if (num_layers < 1) num_layers = 1;
@@ -761,13 +793,34 @@ static void destroy_layer_name_widgets(void) {
     layer_dot_count = 0;
 }
 
-/* Totem 38-key screen geometry for 280x240 landscape */
+/* Totem 38-key screen geometry */
 static const struct {
     int16_t x;
     int16_t y;
     int16_t w;
     int16_t h;
 } km_key_geom[KM_KEY_COUNT] = {
+#if IS_ENABLED(CONFIG_ILI9341)
+    /* 320x240 landscape layout */
+    /* Row 0 Left (0..4) */
+    { 22, 31, 25, 38 }, { 49, 31, 25, 38 }, { 76, 31, 25, 38 }, { 103, 31, 25, 38 }, { 130, 31, 25, 38 },
+    /* Row 0 Right (5..9) */
+    { 165, 31, 25, 38 }, { 192, 31, 25, 38 }, { 219, 31, 25, 38 }, { 246, 31, 25, 38 }, { 273, 31, 25, 38 },
+    /* Row 1 Left (10..14) */
+    { 22, 73, 25, 38 }, { 49, 73, 25, 38 }, { 76, 73, 25, 38 }, { 103, 73, 25, 38 }, { 130, 73, 25, 38 },
+    /* Row 1 Right (15..19) */
+    { 165, 73, 25, 38 }, { 192, 73, 25, 38 }, { 219, 73, 25, 38 }, { 246, 73, 25, 38 }, { 273, 73, 25, 38 },
+    /* Row 2 Outer Left (20) + Left (21..25) */
+    { 2, 115, 18, 38 },
+    { 22, 115, 25, 38 }, { 49, 115, 25, 38 }, { 76, 115, 25, 38 }, { 103, 115, 25, 38 }, { 130, 115, 25, 38 },
+    /* Row 2 Right (26..30) + Outer Right (31) */
+    { 165, 115, 25, 38 }, { 192, 115, 25, 38 }, { 219, 115, 25, 38 }, { 246, 115, 25, 38 }, { 273, 115, 25, 38 },
+    { 300, 115, 18, 38 },
+    /* Row 3 Thumbs Left (32..34) & Right (35..37) */
+    { 29, 158, 40, 36 }, { 72, 158, 40, 36 }, { 115, 158, 40, 36 },
+    { 165, 158, 40, 36 }, { 208, 158, 40, 36 }, { 251, 158, 40, 36 },
+#else
+    /* 280x240 landscape layout */
     /* Row 0 Left (0..4) */
     { 18, 31, 23, 38 }, { 42, 31, 23, 38 }, { 66, 31, 23, 38 }, { 90, 31, 23, 38 }, { 114, 31, 23, 38 },
     /* Row 0 Right (5..9) */
@@ -785,6 +838,7 @@ static const struct {
     /* Row 3 Thumbs Left (32..34) & Right (35..37) */
     { 29, 158, 34, 36 }, { 66, 158, 34, 36 }, { 103, 158, 34, 36 },
     { 143, 158, 34, 36 }, { 180, 158, 34, 36 }, { 217, 158, 34, 36 },
+#endif
 };
 
 static void create_keymap_grid(lv_obj_t *parent) {
@@ -941,8 +995,8 @@ static void update_layer_name_widgets(int layer, const char *layer_name, bool an
     if (num_layers > 10) num_layers = 10;
     layer_dot_count = num_layers;
 
-    int spacing = 10;
-    int first_cx = 72;
+    int spacing = KM_LAYER_DOTS_STEP;
+    int first_cx = KM_LAYER_DOTS_X0;
 
     for (int i = 0; i < 10; i++) {
         if (!layer_dots[i]) continue;
@@ -1044,13 +1098,13 @@ void display_update_keyboard_battery_4(int bat0, int bat1, int bat2, int bat3) {
     active_battery_count = count;
 
     int show_slots = (count <= 2) ? 2 : count;
-    int16_t slot_w = (show_slots <= 2) ? 54 : 28;
-    int16_t step_x = (show_slots <= 2) ? 60 : 31;
+    int16_t slot_w = (show_slots <= 2) ? KM_BAT_SLOT_W2 : KM_BAT_SLOT_W4;
+    int16_t step_x = (show_slots <= 2) ? KM_BAT_STEP_X2 : KM_BAT_STEP_X4;
 
     for (int i = 0; i < MAX_KB_BATTERIES; i++) {
         bool visible = (i < show_slots);
         int val = values[i];
-        int16_t sx = 6 + i * step_x;
+        int16_t sx = KM_BAR_PAD_X + i * step_x;
 
         if (!visible) {
             if (kb_bat_bar[i]) lv_obj_set_style_opa(kb_bat_bar[i], 0, 0);
@@ -1121,14 +1175,14 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     lv_obj_set_style_text_font(wpm_value_label, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(wpm_value_label, lv_color_hex(0xE5E7EB), 0);
     lv_label_set_text_static(wpm_value_label, stbuf_wpm);
-    lv_obj_set_pos(wpm_value_label, 152, 6);
+    lv_obj_set_pos(wpm_value_label, KM_WPM_X, 6);
 
     transport_label = lv_label_create(parent);
     lv_obj_set_style_text_font(transport_label, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(transport_label, lv_color_white(), 0);
     lv_obj_set_style_text_align(transport_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_recolor(transport_label, true);
-    lv_obj_align(transport_label, LV_ALIGN_TOP_RIGHT, -6, 6);
+    lv_obj_align(transport_label, LV_ALIGN_TOP_RIGHT, -KM_BAR_PAD_X, 6);
     lv_label_set_text(transport_label, "#ffffff BLE 0#");
 
     scanner_bat_icon = lv_label_create(parent);
@@ -1150,7 +1204,7 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
 
     top_divider = lv_obj_create(parent);
     lv_obj_remove_style_all(top_divider);
-    lv_obj_set_size(top_divider, 280, 1);
+    lv_obj_set_size(top_divider, KM_SCREEN_W, 1);
     lv_obj_set_pos(top_divider, 0, 27);
     lv_obj_set_style_bg_color(top_divider, lv_color_hex(0x262626), 0);
     lv_obj_set_style_bg_opa(top_divider, LV_OPA_COVER, 0);
@@ -1161,16 +1215,16 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     /* ===== Bottom Bar (y=200..239) ===== */
     bottom_divider = lv_obj_create(parent);
     lv_obj_remove_style_all(bottom_divider);
-    lv_obj_set_size(bottom_divider, 280, 1);
+    lv_obj_set_size(bottom_divider, KM_SCREEN_W, 1);
     lv_obj_set_pos(bottom_divider, 0, 200);
     lv_obj_set_style_bg_color(bottom_divider, lv_color_hex(0x262626), 0);
     lv_obj_set_style_bg_opa(bottom_divider, LV_OPA_COVER, 0);
 
     for (int i = 0; i < MAX_KB_BATTERIES; i++) {
-        int16_t sx = 6 + i * 60;
+        int16_t sx = KM_BAR_PAD_X + i * KM_BAT_STEP_X2;
 
         kb_bat_bar[i] = lv_bar_create(parent);
-        lv_obj_set_size(kb_bat_bar[i], 54, 4);
+        lv_obj_set_size(kb_bat_bar[i], KM_BAT_SLOT_W2, 4);
         lv_obj_set_pos(kb_bat_bar[i], sx, 226);
         lv_bar_set_range(kb_bat_bar[i], 0, 100);
         lv_bar_set_value(kb_bat_bar[i], 0, LV_ANIM_OFF);
@@ -1184,7 +1238,7 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
         kb_bat_pct[i] = lv_label_create(parent);
         lv_obj_set_style_text_font(kb_bat_pct[i], &lv_font_montserrat_10, 0);
         lv_obj_set_style_text_color(kb_bat_pct[i], lv_color_white(), 0);
-        lv_obj_set_width(kb_bat_pct[i], 54);
+        lv_obj_set_width(kb_bat_pct[i], KM_BAT_SLOT_W2);
         lv_obj_set_pos(kb_bat_pct[i], sx, 209);
         lv_label_set_text_static(kb_bat_pct[i], stbuf_kb_bat[i]);
         lv_obj_set_style_opa(kb_bat_pct[i], 0, 0);
@@ -1195,7 +1249,7 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
         lv_obj_set_style_text_font(mod_badges[i], &lv_font_montserrat_12, 0);
         lv_obj_set_style_text_color(mod_badges[i], lv_color_hex(0x333333), 0);
         lv_label_set_text_static(mod_badges[i], mod_badge_chars[i]);
-        lv_obj_set_pos(mod_badges[i], 132 + i * 14, 212);
+        lv_obj_set_pos(mod_badges[i], KM_MOD_X0 + i * KM_MOD_STEP_X, 212);
     }
 
     device_name_label = lv_label_create(parent);
@@ -1203,14 +1257,14 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     lv_obj_set_style_text_color(device_name_label, lv_color_hex(0xA0A0A0), 0);
     lv_obj_set_style_text_align(device_name_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text_static(device_name_label, cached_device_name);
-    lv_obj_align(device_name_label, LV_ALIGN_TOP_RIGHT, -6, 205);
+    lv_obj_align(device_name_label, LV_ALIGN_TOP_RIGHT, -KM_BAR_PAD_X, 205);
 
     rssi_label = lv_label_create(parent);
     lv_obj_set_style_text_font(rssi_label, &lv_font_montserrat_10, 0);
     lv_obj_set_style_text_color(rssi_label, lv_color_hex(0x666666), 0);
     lv_obj_set_style_text_align(rssi_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text_static(rssi_label, stbuf_rssi);
-    lv_obj_align(rssi_label, LV_ALIGN_TOP_RIGHT, -6, 221);
+    lv_obj_align(rssi_label, LV_ALIGN_TOP_RIGHT, -KM_BAR_PAD_X, 221);
 }
 
 static void destroy_main_screen_widgets(void) {

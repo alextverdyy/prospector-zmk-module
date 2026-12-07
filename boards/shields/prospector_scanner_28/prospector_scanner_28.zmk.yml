@@ -1,0 +1,7 @@
+file_format: "1"
+id: prospector_scanner_28
+name: Prospector Scanner 2.8 (ILI9341)
+type: shield
+requires: [seeeduino_xiao_ble]
+features:
+  - display
