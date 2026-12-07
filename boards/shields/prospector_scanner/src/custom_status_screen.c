@@ -722,9 +722,6 @@ lv_obj_t *zmk_display_status_screen(void) {
     /* Save screen reference for screen transitions */
     screen_obj = screen;
 
-    /* Register touch pointer immediately so Main screen tap zones work from boot */
-    ensure_lvgl_indev_registered();
-
     /* Check if Prospector Display layout is configured as default */
 #if CONFIG_PROSPECTOR_DEFAULT_LAYOUT > 0
     /* Non-YADS layout selected: switch to Prospector Display immediately.
@@ -3252,6 +3249,9 @@ static void swipe_process_timer_cb(lv_timer_t *timer) {
     ARG_UNUSED(timer);
 
 #if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    /* Register LVGL pointer input cleanly once screen is loaded */
+    ensure_lvgl_indev_registered();
+
     /* Process deferred button navigation first (safe main-thread context) */
     int8_t nav = pending_nav_screen;
     if (nav >= 0) {

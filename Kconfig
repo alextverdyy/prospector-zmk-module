@@ -243,7 +243,7 @@ config PROSPECTOR_TOUCH_ENABLED
     select INPUT_CST816S if DT_HAS_HYNITRON_CST816S_ENABLED
     select INPUT_CST816S_INTERRUPT if DT_HAS_HYNITRON_CST816S_ENABLED
     select INPUT_XPT2046 if DT_HAS_XPTEK_XPT2046_ENABLED
-    select ZMK_POINTING
+    select ZMK_POINTING if !SHIELD_PROSPECTOR_SCANNER_28
     help
       Enable touch panel support for swipe gestures and settings screens.
       When disabled, the scanner displays status only without user interaction.
