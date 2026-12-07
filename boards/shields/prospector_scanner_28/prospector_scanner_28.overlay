@@ -110,22 +110,6 @@
             rotation = <90>;     /* 240x320 -> 320x240 landscape */
             width = <240>;
             height = <320>;
-            pwctrla = [39 2c 00 34 02];
-            pwctrlb = [00 c1 30];
-            pwseqctrl = [64 03 12 81];
-            timctrla = [85 00 78];
-            timctrlb = [00 00];
-            pumpratioctrl = [20];
-            enable3g = [00];
-            gamset = [01];
-            frmctr1 = [00 18];
-            disctrl = [08 82 27 04];
-            pwctrl1 = [23];
-            pwctrl2 = [10];
-            vmctrl1 = [3e 28];
-            vmctrl2 = [86];
-            pgamctrl = [0f 31 2b 0c 0e 08 4e f1 37 07 10 03 0e 09 00];
-            ngamctrl = [00 0e 14 03 11 07 31 c1 48 08 0f 0c 31 36 0f];
         };
     };
 };
