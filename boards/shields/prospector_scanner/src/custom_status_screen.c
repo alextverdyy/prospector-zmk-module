@@ -72,6 +72,10 @@ volatile bool transition_in_progress = false;
 /* Prospector Display active flag - modifies data routing */
 volatile bool prospector_display_active = false;
 
+/* Screen navigation pending state - set by touch buttons, processed in timer */
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+static volatile int8_t pending_nav_screen = -1;
+#endif
 /* Pending swipe direction - set by ISR listener, processed by LVGL timer */
 static volatile enum swipe_direction pending_swipe = SWIPE_DIRECTION_NONE;
 static lv_timer_t *swipe_process_timer = NULL;
@@ -295,6 +299,15 @@ static lv_obj_t *mod_badges[4] = {NULL};
 static lv_obj_t *kb_bat_bar[MAX_KB_BATTERIES] = {NULL};
 static lv_obj_t *kb_bat_pct[MAX_KB_BATTERIES] = {NULL};
 
+/* Main screen touch hit targets & layer preview */
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+static lv_obj_t *main_layer_hit = NULL;
+static lv_obj_t *main_settings_btn = NULL;
+static lv_obj_t *main_actions_hit = NULL;
+static bool layer_preview_active = false;
+static int layer_preview_idx = 0;
+#endif
+
 /* Signal status */
 static lv_obj_t *rssi_label = NULL;
 
@@ -313,6 +326,18 @@ static lv_obj_t *ds_layer_value = NULL;
 static lv_obj_t *ds_slide_label = NULL;
 static lv_obj_t *ds_slide_switch = NULL;
 static lv_obj_t *ds_nav_hint = NULL;
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+static lv_obj_t *ds_bright_minus_btn = NULL;
+static lv_obj_t *ds_bright_plus_btn = NULL;
+static lv_obj_t *ds_layer_minus_btn = NULL;
+static lv_obj_t *ds_layer_plus_btn = NULL;
+static lv_obj_t *ds_main_btn = NULL;
+static lv_obj_t *ds_actions_btn = NULL;
+static lv_obj_t *ds_layouts_btn = NULL;
+static lv_obj_t *pd_main_btn = NULL;
+static lv_obj_t *pd_color_btn = NULL;
+static lv_obj_t *pd_next_btn = NULL;
+#endif
 
 /* Display Settings State (persists across screen transitions, backed by NVS) */
 /* ds_auto_brightness_enabled is declared near AUTO_BRIGHTNESS_INTERVAL_MS */
@@ -355,8 +380,72 @@ static void create_main_screen_widgets_on(lv_obj_t *parent);
 /* UI interaction flag - prevents swipe during slider drag */
 static bool ui_interaction_active = false;
 
-/* LVGL input device registration flag - register once when first settings screen shown */
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+/* LVGL input device registration flag - register once at boot/first screen */
 static bool lvgl_indev_registered = false;
+
+static void ensure_lvgl_indev_registered(void) {
+    if (!lvgl_indev_registered) {
+        LOG_INF("Registering LVGL input device for touch interactions...");
+        int ret = touch_handler_register_lvgl_indev();
+        if (ret == 0) {
+            lvgl_indev_registered = true;
+            LOG_INF("LVGL input device registered successfully");
+        } else {
+            LOG_ERR("Failed to register LVGL input device: %d", ret);
+        }
+    }
+}
+
+static void nav_btn_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    pending_nav_screen = (int8_t)(intptr_t)lv_event_get_user_data(e);
+}
+
+static lv_obj_t *create_pill_btn(lv_obj_t *parent, int16_t w, int16_t h,
+                                 lv_color_t bg, lv_color_t border,
+                                 const char *text, const lv_font_t *font,
+                                 lv_event_cb_t cb, void *user_data) {
+    lv_obj_t *btn = lv_btn_create(parent);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_bg_color(btn, bg, LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(btn, border, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, border, 0);
+    lv_obj_set_style_radius(btn, 6, 0);
+    lv_obj_set_style_pad_all(btn, 0, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    if (cb) {
+        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, user_data);
+    }
+
+    if (text) {
+        lv_obj_t *lbl = lv_label_create(btn);
+        lv_obj_set_style_text_font(lbl, font ? font : &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+        lv_label_set_text(lbl, text);
+        lv_obj_center(lbl);
+    }
+    return btn;
+}
+
+static void main_layer_hit_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (!layer_preview_active) {
+        layer_preview_active = true;
+        layer_preview_idx = (active_layer + 1) % KM_LAYER_COUNT;
+    } else {
+        layer_preview_idx++;
+        if (layer_preview_idx >= KM_LAYER_COUNT) {
+            layer_preview_active = false;
+        }
+    }
+    update_layer_name_widgets(active_layer, cached_layer_name, false);
+}
+#else
+static inline void ensure_lvgl_indev_registered(void) {}
+#endif
 
 /* ========== System Settings Screen Widgets (NO CONTAINER) ========== */
 static lv_obj_t *ss_title_label = NULL;
@@ -633,6 +722,9 @@ lv_obj_t *zmk_display_status_screen(void) {
     /* Save screen reference for screen transitions */
     screen_obj = screen;
 
+    /* Register touch pointer immediately so Main screen tap zones work from boot */
+    ensure_lvgl_indev_registered();
+
     /* Check if Prospector Display layout is configured as default */
 #if CONFIG_PROSPECTOR_DEFAULT_LAYOUT > 0
     /* Non-YADS layout selected: switch to Prospector Display immediately.
@@ -766,16 +858,29 @@ static void format_layer_name(int layer, const char *layer_name, char *out, size
 #if IS_ENABLED(CONFIG_ILI9341)
 #define KM_SCREEN_W          320
 #define KM_BAR_PAD_X         8
-#define KM_LAYER_NAME_X      8
-#define KM_LAYER_DOTS_X0     84
-#define KM_LAYER_DOTS_STEP   12
-#define KM_WPM_X             182
-#define KM_BAT_SLOT_W2       60
-#define KM_BAT_STEP_X2       66
+#define KM_LAYER_NAME_X      6
+#define KM_LAYER_Y           6
+#define KM_LAYER_DOTS_X0     76
+#define KM_LAYER_DOTS_STEP   13
+#define KM_DOT_ACT_SZ        9
+#define KM_DOT_ACT_Y         11
+#define KM_DOT_ACT_OFF       4
+#define KM_DOT_INACT_SZ      6
+#define KM_DOT_INACT_Y       12
+#define KM_DOT_INACT_OFF     3
+#define KM_WPM_X             174
+#define KM_WPM_Y             8
+#define KM_TOP_DIVIDER_Y     30
+#define KM_BOT_DIVIDER_Y     199
+#define KM_BAT_SLOT_W2       64
+#define KM_BAT_STEP_X2       70
 #define KM_BAT_SLOT_W4       30
 #define KM_BAT_STEP_X4       33
-#define KM_MOD_X0            150
-#define KM_MOD_STEP_X        16
+#define KM_BAT_PCT_Y         206
+#define KM_BAT_BAR_Y         227
+#define KM_BAT_BAR_H         5
+#define KM_MOD_X0            152
+#define KM_MOD_STEP_X        18
 #define KM_DIVIDER_HEX       0x3B4559
 #define KM_DEVNAME_HEX       0xCBD5E1
 #define KM_RSSI_HEX          0x94A3B8
@@ -784,13 +889,26 @@ static void format_layer_name(int layer, const char *layer_name, char *out, size
 #define KM_SCREEN_W          280
 #define KM_BAR_PAD_X         6
 #define KM_LAYER_NAME_X      6
+#define KM_LAYER_Y           4
 #define KM_LAYER_DOTS_X0     72
 #define KM_LAYER_DOTS_STEP   10
+#define KM_DOT_ACT_SZ        7
+#define KM_DOT_ACT_Y         9
+#define KM_DOT_ACT_OFF       3
+#define KM_DOT_INACT_SZ      5
+#define KM_DOT_INACT_Y       10
+#define KM_DOT_INACT_OFF     2
 #define KM_WPM_X             152
+#define KM_WPM_Y             6
+#define KM_TOP_DIVIDER_Y     27
+#define KM_BOT_DIVIDER_Y     200
 #define KM_BAT_SLOT_W2       54
 #define KM_BAT_STEP_X2       60
 #define KM_BAT_SLOT_W4       28
 #define KM_BAT_STEP_X4       31
+#define KM_BAT_PCT_Y         209
+#define KM_BAT_BAR_Y         226
+#define KM_BAT_BAR_H         4
 #define KM_MOD_X0            132
 #define KM_MOD_STEP_X        14
 #define KM_DIVIDER_HEX       0x262626
@@ -806,7 +924,7 @@ static void create_layer_name_widgets(lv_obj_t *parent) {
     lv_obj_set_style_text_color(layer_name_label, get_layer_color(0), 0);
     lv_obj_set_style_text_opa(layer_name_label, LV_OPA_COVER, 0);
     lv_label_set_text_static(layer_name_label, stbuf_layer_name);
-    lv_obj_set_pos(layer_name_label, KM_LAYER_NAME_X, 4);
+    lv_obj_set_pos(layer_name_label, KM_LAYER_NAME_X, KM_LAYER_Y);
 
     int num_layers = ds_max_layers;
     if (num_layers < 1) num_layers = 1;
@@ -848,24 +966,24 @@ static const struct {
     int16_t h;
 } km_key_geom[KM_KEY_COUNT] = {
 #if IS_ENABLED(CONFIG_ILI9341)
-    /* 320x240 landscape layout */
-    /* Row 0 Left (0..4) */
-    { 22, 31, 25, 38 }, { 49, 31, 25, 38 }, { 76, 31, 25, 38 }, { 103, 31, 25, 38 }, { 130, 31, 25, 38 },
+    /* 320x240 landscape layout with ergonomic Totem column stagger */
+    /* Row 0 Left (0..4): pinky +3, ring +1, middle +0, index +2, inner +4 */
+    { 22, 36, 25, 36 }, { 49, 34, 25, 36 }, { 76, 33, 25, 36 }, { 103, 35, 25, 36 }, { 130, 37, 25, 36 },
     /* Row 0 Right (5..9) */
-    { 165, 31, 25, 38 }, { 192, 31, 25, 38 }, { 219, 31, 25, 38 }, { 246, 31, 25, 38 }, { 273, 31, 25, 38 },
+    { 165, 37, 25, 36 }, { 192, 35, 25, 36 }, { 219, 33, 25, 36 }, { 246, 34, 25, 36 }, { 273, 36, 25, 36 },
     /* Row 1 Left (10..14) */
-    { 22, 73, 25, 38 }, { 49, 73, 25, 38 }, { 76, 73, 25, 38 }, { 103, 73, 25, 38 }, { 130, 73, 25, 38 },
+    { 22, 75, 25, 36 }, { 49, 73, 25, 36 }, { 76, 72, 25, 36 }, { 103, 74, 25, 36 }, { 130, 76, 25, 36 },
     /* Row 1 Right (15..19) */
-    { 165, 73, 25, 38 }, { 192, 73, 25, 38 }, { 219, 73, 25, 38 }, { 246, 73, 25, 38 }, { 273, 73, 25, 38 },
+    { 165, 76, 25, 36 }, { 192, 74, 25, 36 }, { 219, 72, 25, 36 }, { 246, 73, 25, 36 }, { 273, 75, 25, 36 },
     /* Row 2 Outer Left (20) + Left (21..25) */
-    { 2, 115, 18, 38 },
-    { 22, 115, 25, 38 }, { 49, 115, 25, 38 }, { 76, 115, 25, 38 }, { 103, 115, 25, 38 }, { 130, 115, 25, 38 },
+    { 1, 117, 19, 36 },
+    { 22, 114, 25, 36 }, { 49, 112, 25, 36 }, { 76, 111, 25, 36 }, { 103, 113, 25, 36 }, { 130, 115, 25, 36 },
     /* Row 2 Right (26..30) + Outer Right (31) */
-    { 165, 115, 25, 38 }, { 192, 115, 25, 38 }, { 219, 115, 25, 38 }, { 246, 115, 25, 38 }, { 273, 115, 25, 38 },
-    { 300, 115, 18, 38 },
+    { 165, 115, 25, 36 }, { 192, 113, 25, 36 }, { 219, 111, 25, 36 }, { 246, 112, 25, 36 }, { 273, 114, 25, 36 },
+    { 300, 117, 19, 36 },
     /* Row 3 Thumbs Left (32..34) & Right (35..37) */
-    { 29, 158, 40, 36 }, { 72, 158, 40, 36 }, { 115, 158, 40, 36 },
-    { 165, 158, 40, 36 }, { 208, 158, 40, 36 }, { 251, 158, 40, 36 },
+    { 19, 158, 44, 36 }, { 66, 158, 44, 36 }, { 113, 158, 44, 36 },
+    { 163, 158, 44, 36 }, { 210, 158, 44, 36 }, { 257, 158, 44, 36 },
 #else
     /* 280x240 landscape layout */
     /* Row 0 Left (0..4) */
@@ -937,6 +1055,26 @@ static uint8_t normalize_mod_bits(uint8_t mods) {
     return bits;
 }
 
+#if IS_ENABLED(CONFIG_ILI9341)
+static bool key_uses_font_12(const char *label, int16_t box_w) {
+    if (!label || box_w < 24) {
+        return false;
+    }
+    int max_len = 0;
+    int cur = 0;
+    for (const char *p = label; *p != '\0'; p++) {
+        if (*p == '\n') {
+            if (cur > max_len) max_len = cur;
+            cur = 0;
+        } else {
+            cur++;
+        }
+    }
+    if (cur > max_len) max_len = cur;
+    return (box_w >= 40) ? (max_len <= 4) : (max_len <= 2);
+}
+#endif
+
 static void update_keymap_grid(int layer, uint8_t mods, bool is_scanning) {
     if (current_screen != SCREEN_MAIN || !km_key_boxes[0]) {
         return;
@@ -960,6 +1098,12 @@ static void update_keymap_grid(int layer, uint8_t mods, bool is_scanning) {
         if (!box || !lbl) continue;
 
         const struct km_key_entry *entry = &km_layers[grid_layer][i];
+#if IS_ENABLED(CONFIG_ILI9341)
+        const lv_font_t *key_font = key_uses_font_12(entry->label, km_key_geom[i].w)
+            ? &lv_font_montserrat_12
+            : &lv_font_montserrat_10;
+        lv_obj_set_style_text_font(lbl, key_font, 0);
+#endif
         lv_label_set_text_static(lbl, entry->label);
         lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
 
@@ -1063,26 +1207,45 @@ static void update_layer_name_widgets(int layer, const char *layer_name, bool an
         src_name = km_layer_names[layer];
     }
 
-    format_layer_name(layer, src_name, stbuf_layer_name, sizeof(stbuf_layer_name));
-    strncpy(cached_layer_name, stbuf_layer_name, sizeof(cached_layer_name) - 1);
+    char live_buf[8];
+    format_layer_name(layer, src_name, live_buf, sizeof(live_buf));
+    strncpy(cached_layer_name, live_buf, sizeof(cached_layer_name) - 1);
     cached_layer_name[sizeof(cached_layer_name) - 1] = '\0';
+
+    int disp_layer = layer;
+    bool disp_placeholder = (strcmp(live_buf, "---") == 0);
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    if (layer_preview_active) {
+        disp_layer = layer_preview_idx;
+        disp_placeholder = false;
+        const char *pv_name = (disp_layer >= 0 && disp_layer < KM_LAYER_COUNT)
+            ? km_layer_names[disp_layer]
+            : NULL;
+        char pv_clean[8];
+        format_layer_name(disp_layer, pv_name, pv_clean, sizeof(pv_clean));
+        snprintf(stbuf_layer_name, sizeof(stbuf_layer_name), "%.5s*", pv_clean);
+    } else
+#endif
+    {
+        strncpy(stbuf_layer_name, live_buf, sizeof(stbuf_layer_name) - 1);
+        stbuf_layer_name[sizeof(stbuf_layer_name) - 1] = '\0';
+    }
 
     if (current_screen != SCREEN_MAIN || !layer_name_label) {
         return;
     }
 
-    bool is_placeholder = (strcmp(stbuf_layer_name, "---") == 0);
-    if (layer != last_rendered_layer || ds_max_layers != last_rendered_dot_count ||
+    if (disp_layer != last_rendered_layer || ds_max_layers != last_rendered_dot_count ||
         strcmp(stbuf_layer_name, last_rendered_layer_name) != 0) {
-        last_rendered_layer = layer;
+        last_rendered_layer = disp_layer;
         last_rendered_dot_count = ds_max_layers;
         strncpy(last_rendered_layer_name, stbuf_layer_name,
                 sizeof(last_rendered_layer_name) - 1);
         last_rendered_layer_name[sizeof(last_rendered_layer_name) - 1] = '\0';
 
-        lv_color_t active_color = is_placeholder
+        lv_color_t active_color = disp_placeholder
             ? lv_color_make(0x80, 0x80, 0x80)
-            : get_layer_color(layer);
+            : get_layer_color(disp_layer);
 
         lv_obj_set_style_text_color(layer_name_label, active_color, 0);
         lv_label_set_text_static(layer_name_label, stbuf_layer_name);
@@ -1105,26 +1268,40 @@ static void update_layer_name_widgets(int layer, const char *layer_name, bool an
 
             lv_obj_clear_flag(layer_dots[i], LV_OBJ_FLAG_HIDDEN);
             int cx = first_cx + (i * spacing);
-            bool is_active = (!is_placeholder && i == layer);
+            bool is_active = (!disp_placeholder && i == disp_layer);
             if (is_active) {
-                lv_obj_set_size(layer_dots[i], 7, 7);
-                lv_obj_set_pos(layer_dots[i], cx - 3, 9);
+                lv_obj_set_size(layer_dots[i], KM_DOT_ACT_SZ, KM_DOT_ACT_SZ);
+                lv_obj_set_pos(layer_dots[i], cx - KM_DOT_ACT_OFF, KM_DOT_ACT_Y);
                 lv_obj_set_style_bg_color(layer_dots[i], active_color, 0);
                 lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
             } else {
-                lv_obj_set_size(layer_dots[i], 5, 5);
-                lv_obj_set_pos(layer_dots[i], cx - 2, 10);
+                lv_obj_set_size(layer_dots[i], KM_DOT_INACT_SZ, KM_DOT_INACT_SZ);
+                lv_obj_set_pos(layer_dots[i], cx - KM_DOT_INACT_OFF, KM_DOT_INACT_Y);
                 lv_obj_set_style_bg_color(layer_dots[i], lv_color_make(55, 55, 55), 0);
                 lv_obj_set_style_bg_opa(layer_dots[i], LV_OPA_COVER, 0);
             }
         }
     }
 
-    update_keymap_grid(layer, cached_modifiers, is_placeholder);
+    update_keymap_grid(disp_layer,
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+                       layer_preview_active ? 0 : cached_modifiers,
+#else
+                       cached_modifiers,
+#endif
+                       disp_placeholder);
 }
 
 void display_update_layer_with_name(int layer, const char *layer_name) {
     if (layer < 0 || layer > 255) return;
+
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    /* Cancel manual preview automatically when the keyboard changes layer */
+    if (layer_preview_active && layer_name && strcmp(layer_name, "---") != 0 &&
+        layer != active_layer) {
+        layer_preview_active = false;
+    }
+#endif
 
     active_layer = layer;
     update_layer_name_widgets(layer, layer_name, true);
@@ -1196,7 +1373,13 @@ void display_update_modifiers(uint8_t mods) {
         }
     }
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    update_keymap_grid(layer_preview_active ? layer_preview_idx : active_layer,
+                       layer_preview_active ? 0 : mods,
+                       layer_preview_active ? false : (strcmp(cached_layer_name, "---") == 0));
+#else
     update_keymap_grid(active_layer, mods, strcmp(stbuf_layer_name, "---") == 0);
+#endif
 }
 
 void display_update_keyboard_battery_4(int bat0, int bat1, int bat2, int bat3) {
@@ -1236,8 +1419,8 @@ void display_update_keyboard_battery_4(int bat0, int bat1, int bat2, int bat3) {
         }
 
         if (kb_bat_bar[i]) {
-            lv_obj_set_size(kb_bat_bar[i], slot_w, 4);
-            lv_obj_set_pos(kb_bat_bar[i], sx, 226);
+            lv_obj_set_size(kb_bat_bar[i], slot_w, KM_BAT_BAR_H);
+            lv_obj_set_pos(kb_bat_bar[i], sx, KM_BAT_BAR_Y);
             lv_obj_set_style_opa(kb_bat_bar[i], LV_OPA_COVER, LV_PART_MAIN);
             if (val > 0) {
                 lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x202020), LV_PART_MAIN);
@@ -1252,7 +1435,7 @@ void display_update_keyboard_battery_4(int bat0, int bat1, int bat2, int bat3) {
         }
 
         if (kb_bat_pct[i]) {
-            lv_obj_set_pos(kb_bat_pct[i], sx, 209);
+            lv_obj_set_pos(kb_bat_pct[i], sx, KM_BAT_PCT_Y);
             lv_obj_set_width(kb_bat_pct[i], slot_w);
             lv_obj_set_style_opa(kb_bat_pct[i], LV_OPA_COVER, 0);
             if (val > 0) {
@@ -1294,22 +1477,49 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     static const char *const mod_badge_chars[4] = {"C", "A", "G", "S"};
     reset_main_screen_render_cache();
 
-    /* ===== Top Bar (y=0..27) ===== */
+    /* ===== Top Bar ===== */
     create_layer_name_widgets(parent);
+
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    main_layer_hit = lv_obj_create(parent);
+    lv_obj_remove_style_all(main_layer_hit);
+    lv_obj_set_size(main_layer_hit, IS_ENABLED(CONFIG_ILI9341) ? 168 : 140, KM_TOP_DIVIDER_Y);
+    lv_obj_set_pos(main_layer_hit, 2, 0);
+    lv_obj_clear_flag(main_layer_hit, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(main_layer_hit, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(main_layer_hit, main_layer_hit_cb, LV_EVENT_CLICKED, NULL);
+#endif
 
     wpm_value_label = lv_label_create(parent);
     lv_obj_set_style_text_font(wpm_value_label, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(wpm_value_label, lv_color_hex(0xE5E7EB), 0);
     lv_label_set_text_static(wpm_value_label, stbuf_wpm);
-    lv_obj_set_pos(wpm_value_label, KM_WPM_X, 6);
+    lv_obj_set_pos(wpm_value_label, KM_WPM_X, KM_WPM_Y);
 
     transport_label = lv_label_create(parent);
     lv_obj_set_style_text_font(transport_label, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(transport_label, lv_color_white(), 0);
     lv_obj_set_style_text_align(transport_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_recolor(transport_label, true);
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    lv_obj_align(transport_label, LV_ALIGN_TOP_RIGHT, -40, 7);
+#else
     lv_obj_align(transport_label, LV_ALIGN_TOP_RIGHT, -KM_BAR_PAD_X, 6);
+#endif
     lv_label_set_text(transport_label, "#ffffff BLE 0#");
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    lv_obj_add_flag(transport_label, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(transport_label, 8);
+    lv_obj_add_event_cb(transport_label, nav_btn_cb, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)SCREEN_KEYBOARD_SELECT);
+
+    main_settings_btn = create_pill_btn(
+        parent, 30, 24,
+        lv_color_hex(0x1B2230), lv_color_hex(0x4B5B78),
+        LV_SYMBOL_SETTINGS, &lv_font_montserrat_12,
+        nav_btn_cb, (void *)(intptr_t)SCREEN_DISPLAY_SETTINGS);
+    lv_obj_align(main_settings_btn, LV_ALIGN_TOP_RIGHT, -4, 3);
+#endif
 
     scanner_bat_icon = lv_label_create(parent);
     lv_obj_set_style_text_font(scanner_bat_icon, &lv_font_montserrat_12, 0);
@@ -1331,18 +1541,18 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     top_divider = lv_obj_create(parent);
     lv_obj_remove_style_all(top_divider);
     lv_obj_set_size(top_divider, KM_SCREEN_W, 1);
-    lv_obj_set_pos(top_divider, 0, 27);
+    lv_obj_set_pos(top_divider, 0, KM_TOP_DIVIDER_Y);
     lv_obj_set_style_bg_color(top_divider, lv_color_hex(KM_DIVIDER_HEX), 0);
     lv_obj_set_style_bg_opa(top_divider, LV_OPA_COVER, 0);
 
-    /* ===== Center: 38-Key Totem Map (y=31..194) ===== */
+    /* ===== Center: 38-Key Totem Map ===== */
     create_keymap_grid(parent);
 
-    /* ===== Bottom Bar (y=200..239) ===== */
+    /* ===== Bottom Bar ===== */
     bottom_divider = lv_obj_create(parent);
     lv_obj_remove_style_all(bottom_divider);
     lv_obj_set_size(bottom_divider, KM_SCREEN_W, 1);
-    lv_obj_set_pos(bottom_divider, 0, 200);
+    lv_obj_set_pos(bottom_divider, 0, KM_BOT_DIVIDER_Y);
     lv_obj_set_style_bg_color(bottom_divider, lv_color_hex(KM_DIVIDER_HEX), 0);
     lv_obj_set_style_bg_opa(bottom_divider, LV_OPA_COVER, 0);
 
@@ -1350,8 +1560,8 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
         int16_t sx = KM_BAR_PAD_X + i * KM_BAT_STEP_X2;
 
         kb_bat_bar[i] = lv_bar_create(parent);
-        lv_obj_set_size(kb_bat_bar[i], KM_BAT_SLOT_W2, 4);
-        lv_obj_set_pos(kb_bat_bar[i], sx, 226);
+        lv_obj_set_size(kb_bat_bar[i], KM_BAT_SLOT_W2, KM_BAT_BAR_H);
+        lv_obj_set_pos(kb_bat_bar[i], sx, KM_BAT_BAR_Y);
         lv_bar_set_range(kb_bat_bar[i], 0, 100);
         lv_bar_set_value(kb_bat_bar[i], 0, LV_ANIM_OFF);
         lv_obj_set_style_bg_color(kb_bat_bar[i], lv_color_hex(0x202020), LV_PART_MAIN);
@@ -1362,10 +1572,14 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
         lv_obj_set_style_radius(kb_bat_bar[i], 2, LV_PART_INDICATOR);
 
         kb_bat_pct[i] = lv_label_create(parent);
+#if IS_ENABLED(CONFIG_ILI9341)
+        lv_obj_set_style_text_font(kb_bat_pct[i], &lv_font_montserrat_12, 0);
+#else
         lv_obj_set_style_text_font(kb_bat_pct[i], &lv_font_montserrat_10, 0);
+#endif
         lv_obj_set_style_text_color(kb_bat_pct[i], lv_color_white(), 0);
         lv_obj_set_width(kb_bat_pct[i], KM_BAT_SLOT_W2);
-        lv_obj_set_pos(kb_bat_pct[i], sx, 209);
+        lv_obj_set_pos(kb_bat_pct[i], sx, KM_BAT_PCT_Y);
         lv_label_set_text_static(kb_bat_pct[i], stbuf_kb_bat[i]);
         lv_obj_set_style_opa(kb_bat_pct[i], 0, 0);
     }
@@ -1375,7 +1589,7 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
         lv_obj_set_style_text_font(mod_badges[i], &lv_font_montserrat_12, 0);
         lv_obj_set_style_text_color(mod_badges[i], lv_color_hex(KM_MOD_INACTIVE_HEX), 0);
         lv_label_set_text_static(mod_badges[i], mod_badge_chars[i]);
-        lv_obj_set_pos(mod_badges[i], KM_MOD_X0 + i * KM_MOD_STEP_X, 212);
+        lv_obj_set_pos(mod_badges[i], KM_MOD_X0 + i * KM_MOD_STEP_X, 211);
     }
 
     device_name_label = lv_label_create(parent);
@@ -1391,11 +1605,27 @@ static void create_main_screen_widgets_on(lv_obj_t *parent) {
     lv_obj_set_style_text_align(rssi_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_text_static(rssi_label, stbuf_rssi);
     lv_obj_align(rssi_label, LV_ALIGN_TOP_RIGHT, -KM_BAR_PAD_X, 221);
+
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    main_actions_hit = lv_obj_create(parent);
+    lv_obj_remove_style_all(main_actions_hit);
+    lv_obj_set_size(main_actions_hit, 86, 36);
+    lv_obj_align(main_actions_hit, LV_ALIGN_TOP_RIGHT, -2, 201);
+    lv_obj_clear_flag(main_actions_hit, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(main_actions_hit, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(main_actions_hit, nav_btn_cb, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)SCREEN_SYSTEM_SETTINGS);
+#endif
 }
 
 static void destroy_main_screen_widgets(void) {
     LOG_INF("Destroying main screen widgets...");
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    if (main_actions_hit) { lv_obj_del(main_actions_hit); main_actions_hit = NULL; }
+    if (main_settings_btn) { lv_obj_del(main_settings_btn); main_settings_btn = NULL; }
+    if (main_layer_hit) { lv_obj_del(main_layer_hit); main_layer_hit = NULL; }
+#endif
     if (rssi_label) { lv_obj_del(rssi_label); rssi_label = NULL; }
     if (device_name_label) { lv_obj_del(device_name_label); device_name_label = NULL; }
     for (int i = 0; i < 4; i++) {
@@ -1764,8 +1994,56 @@ static void ss_reset_btn_event_cb(lv_event_t *e) {
 
 /* ========== Display Settings Screen (NO CONTAINER) ========== */
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+static void ds_bright_step_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || ds_auto_brightness_enabled) return;
+    int delta = (int)(intptr_t)lv_event_get_user_data(e);
+    int val = (int)ds_manual_brightness + delta;
+    if (val < 10) val = 10;
+    if (val > 100) val = 100;
+    ds_manual_brightness = (uint8_t)val;
+    display_settings_set_manual_brightness(ds_manual_brightness);
+    if (ds_brightness_slider) {
+        lv_slider_set_value(ds_brightness_slider, val, LV_ANIM_OFF);
+    }
+    if (ds_brightness_value) {
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%d%%", val);
+        lv_label_set_text(ds_brightness_value, buf);
+    }
+    set_pwm_brightness(ds_manual_brightness);
+}
+
+static void ds_layer_step_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    int delta = (int)(intptr_t)lv_event_get_user_data(e);
+    int val = (int)ds_max_layers + delta;
+    if (val < 4) val = 4;
+    if (val > 10) val = 10;
+    ds_max_layers = (uint8_t)val;
+    display_settings_set_max_layers(ds_max_layers);
+    if (ds_layer_slider) {
+        lv_slider_set_value(ds_layer_slider, val, LV_ANIM_OFF);
+    }
+    if (ds_layer_value) {
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%d", val);
+        lv_label_set_text(ds_layer_value, buf);
+    }
+}
+#endif
+
 static void destroy_display_settings_widgets(void) {
     LOG_INF("Destroying display settings widgets...");
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    if (ds_layouts_btn) { lv_obj_del(ds_layouts_btn); ds_layouts_btn = NULL; }
+    if (ds_actions_btn) { lv_obj_del(ds_actions_btn); ds_actions_btn = NULL; }
+    if (ds_main_btn) { lv_obj_del(ds_main_btn); ds_main_btn = NULL; }
+    if (ds_layer_plus_btn) { lv_obj_del(ds_layer_plus_btn); ds_layer_plus_btn = NULL; }
+    if (ds_layer_minus_btn) { lv_obj_del(ds_layer_minus_btn); ds_layer_minus_btn = NULL; }
+    if (ds_bright_plus_btn) { lv_obj_del(ds_bright_plus_btn); ds_bright_plus_btn = NULL; }
+    if (ds_bright_minus_btn) { lv_obj_del(ds_bright_minus_btn); ds_bright_minus_btn = NULL; }
+#endif
     if (ds_nav_hint) { lv_obj_del(ds_nav_hint); ds_nav_hint = NULL; }
     if (ds_slide_switch) { lv_obj_del(ds_slide_switch); ds_slide_switch = NULL; }
     if (ds_slide_label) { lv_obj_del(ds_slide_label); ds_slide_label = NULL; }
@@ -1787,7 +2065,19 @@ static void create_display_settings_widgets(void) {
     if (!screen_obj) return;
     LOG_INF("Creating display settings widgets (NO CONTAINER)...");
 
+#if IS_ENABLED(CONFIG_ILI9341)
+    int y_pos = 10;
+    const int ds_pad_x = 14;
+    const int ds_auto_lbl_x = 214;
+    const int ds_switch_x = 256;
+    const int ds_val_x = 256;
+#else
     int y_pos = 15;
+    const int ds_pad_x = 15;
+    const int ds_auto_lbl_x = 195;
+    const int ds_switch_x = 230;
+    const int ds_val_x = 230;
+#endif
 
     /* Title */
     ds_title_label = lv_label_create(screen_obj);
@@ -1796,26 +2086,26 @@ static void create_display_settings_widgets(void) {
     lv_label_set_text(ds_title_label, "Display Settings");
     lv_obj_align(ds_title_label, LV_ALIGN_TOP_MID, 0, y_pos);
 
-    y_pos = 50;
+    y_pos = IS_ENABLED(CONFIG_ILI9341) ? 40 : 50;
 
     /* ===== Brightness Section ===== */
     ds_brightness_label = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ds_brightness_label, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(ds_brightness_label, lv_color_white(), 0);
     lv_label_set_text(ds_brightness_label, "Brightness");
-    lv_obj_set_pos(ds_brightness_label, 15, y_pos);
+    lv_obj_set_pos(ds_brightness_label, ds_pad_x, y_pos);
 
     /* Auto label */
     ds_auto_label = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ds_auto_label, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(ds_auto_label, lv_color_hex(0xAAAAAA), 0);
     lv_label_set_text(ds_auto_label, "Auto");
-    lv_obj_set_pos(ds_auto_label, 195, y_pos + 4);
+    lv_obj_set_pos(ds_auto_label, ds_auto_lbl_x, y_pos + 4);
 
     /* Auto switch (iOS style) */
     ds_auto_switch = lv_switch_create(screen_obj);
     lv_obj_set_size(ds_auto_switch, 50, 28);
-    lv_obj_set_pos(ds_auto_switch, 230, y_pos);
+    lv_obj_set_pos(ds_auto_switch, ds_switch_x, y_pos);
     if (ds_auto_brightness_enabled) {
         lv_obj_add_state(ds_auto_switch, LV_STATE_CHECKED);
     }
@@ -1839,15 +2129,33 @@ static void create_display_settings_widgets(void) {
     if (!brightness_control_sensor_available()) {
         lv_obj_add_state(ds_auto_switch, LV_STATE_DISABLED);
         lv_obj_set_style_opa(ds_auto_switch, LV_OPA_50, 0);
+#if IS_ENABLED(CONFIG_ILI9341)
+        lv_obj_set_style_text_color(ds_auto_label, lv_color_hex(0x666666), 0);
+#else
         lv_label_set_text(ds_auto_label, "Auto (No sensor)");
+#endif
     }
 
-    y_pos += 35;
+    y_pos += IS_ENABLED(CONFIG_ILI9341) ? 30 : 35;
+
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    ds_bright_minus_btn = create_pill_btn(
+        screen_obj, 30, 26,
+        lv_color_hex(0x1B2230), lv_color_hex(0x4B5B78),
+        "-", &lv_font_montserrat_16,
+        ds_bright_step_cb, (void *)(intptr_t)-10);
+    lv_obj_set_pos(ds_bright_minus_btn, ds_pad_x, y_pos);
+#endif
 
     /* Brightness slider (iOS style) */
     ds_brightness_slider = lv_slider_create(screen_obj);
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    lv_obj_set_size(ds_brightness_slider, 156, 6);
+    lv_obj_set_pos(ds_brightness_slider, 52, y_pos + 10);
+#else
     lv_obj_set_size(ds_brightness_slider, 180, 6);
-    lv_obj_set_pos(ds_brightness_slider, 15, y_pos + 8);
+    lv_obj_set_pos(ds_brightness_slider, ds_pad_x, y_pos + 8);
+#endif
     lv_slider_set_range(ds_brightness_slider, 1, 100);
     lv_slider_set_value(ds_brightness_slider, ds_manual_brightness, LV_ANIM_OFF);
     lv_obj_set_ext_click_area(ds_brightness_slider, 20);
@@ -1877,6 +2185,15 @@ static void create_display_settings_widgets(void) {
     lv_obj_add_event_cb(ds_brightness_slider, ds_custom_slider_drag_cb, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(ds_brightness_slider, ds_custom_slider_drag_cb, LV_EVENT_INDEV_RESET, NULL);
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    ds_bright_plus_btn = create_pill_btn(
+        screen_obj, 30, 26,
+        lv_color_hex(0x1B2230), lv_color_hex(0x4B5B78),
+        "+", &lv_font_montserrat_16,
+        ds_bright_step_cb, (void *)(intptr_t)10);
+    lv_obj_set_pos(ds_bright_plus_btn, 216, y_pos);
+#endif
+
     /* Brightness value label */
     ds_brightness_value = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ds_brightness_value, &lv_font_montserrat_16, 0);
@@ -1884,21 +2201,21 @@ static void create_display_settings_widgets(void) {
     char buf[8];
     snprintf(buf, sizeof(buf), "%d%%", ds_manual_brightness);
     lv_label_set_text(ds_brightness_value, buf);
-    lv_obj_set_pos(ds_brightness_value, 230, y_pos);
+    lv_obj_set_pos(ds_brightness_value, ds_val_x, y_pos + (IS_ENABLED(CONFIG_ILI9341) ? 3 : 0));
 
-    y_pos += 30;  /* Compact spacing */
+    y_pos += IS_ENABLED(CONFIG_ILI9341) ? 34 : 30;
 
     /* ===== Battery Section ===== */
     ds_battery_label = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ds_battery_label, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(ds_battery_label, lv_color_white(), 0);
     lv_label_set_text(ds_battery_label, "Scanner Battery");
-    lv_obj_set_pos(ds_battery_label, 15, y_pos);
+    lv_obj_set_pos(ds_battery_label, ds_pad_x, y_pos);
 
     /* Battery switch */
     ds_battery_switch = lv_switch_create(screen_obj);
     lv_obj_set_size(ds_battery_switch, 50, 28);
-    lv_obj_set_pos(ds_battery_switch, 230, y_pos - 3);
+    lv_obj_set_pos(ds_battery_switch, ds_switch_x, y_pos - 3);
     if (ds_battery_visible) {
         lv_obj_add_state(ds_battery_switch, LV_STATE_CHECKED);
     }
@@ -1918,25 +2235,25 @@ static void create_display_settings_widgets(void) {
     lv_obj_set_ext_click_area(ds_battery_switch, 15);  /* Extend tap area for easier touch */
     lv_obj_add_event_cb(ds_battery_switch, ds_battery_switch_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
-    y_pos += 35;  /* Slightly more space before Max Layers */
+    y_pos += IS_ENABLED(CONFIG_ILI9341) ? 34 : 35;
 
     /* ===== Max Layers Section ===== */
     ds_layer_label = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ds_layer_label, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(ds_layer_label, lv_color_white(), 0);
     lv_label_set_text(ds_layer_label, "Max Layers");
-    lv_obj_set_pos(ds_layer_label, 15, y_pos);
+    lv_obj_set_pos(ds_layer_label, ds_pad_x, y_pos);
 
     /* Slide label and switch (same row as Max Layers, like Auto is on Brightness row) */
     ds_slide_label = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ds_slide_label, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(ds_slide_label, lv_color_hex(0xAAAAAA), 0);
     lv_label_set_text(ds_slide_label, "Slide");
-    lv_obj_set_pos(ds_slide_label, 195, y_pos + 4);  /* Same x as Auto label */
+    lv_obj_set_pos(ds_slide_label, ds_auto_lbl_x, y_pos + 4);
 
     ds_slide_switch = lv_switch_create(screen_obj);
-    lv_obj_set_size(ds_slide_switch, 50, 28);  /* Same size as Auto switch */
-    lv_obj_set_pos(ds_slide_switch, 230, y_pos);  /* Same x as Auto switch */
+    lv_obj_set_size(ds_slide_switch, 50, 28);
+    lv_obj_set_pos(ds_slide_switch, ds_switch_x, y_pos);
     if (ds_layer_slide_mode) {
         lv_obj_add_state(ds_slide_switch, LV_STATE_CHECKED);
     }
@@ -1956,12 +2273,26 @@ static void create_display_settings_widgets(void) {
     lv_obj_set_ext_click_area(ds_slide_switch, 15);  /* Same as Auto */
     lv_obj_add_event_cb(ds_slide_switch, ds_slide_switch_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
-    y_pos += 35;  /* Space between Max Layers label and slider */
+    y_pos += IS_ENABLED(CONFIG_ILI9341) ? 30 : 35;
+
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    ds_layer_minus_btn = create_pill_btn(
+        screen_obj, 30, 26,
+        lv_color_hex(0x1B2230), lv_color_hex(0x4B5B78),
+        "-", &lv_font_montserrat_16,
+        ds_layer_step_cb, (void *)(intptr_t)-1);
+    lv_obj_set_pos(ds_layer_minus_btn, ds_pad_x, y_pos);
+#endif
 
     /* Layer slider */
     ds_layer_slider = lv_slider_create(screen_obj);
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    lv_obj_set_size(ds_layer_slider, 156, 6);
+    lv_obj_set_pos(ds_layer_slider, 52, y_pos + 10);
+#else
     lv_obj_set_size(ds_layer_slider, 180, 6);
-    lv_obj_set_pos(ds_layer_slider, 15, y_pos + 8);
+    lv_obj_set_pos(ds_layer_slider, ds_pad_x, y_pos + 8);
+#endif
     lv_slider_set_range(ds_layer_slider, 4, 10);
     lv_slider_set_value(ds_layer_slider, ds_max_layers, LV_ANIM_OFF);
     lv_obj_set_ext_click_area(ds_layer_slider, 20);
@@ -1987,20 +2318,53 @@ static void create_display_settings_widgets(void) {
     lv_obj_add_event_cb(ds_layer_slider, ds_custom_slider_drag_cb, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(ds_layer_slider, ds_custom_slider_drag_cb, LV_EVENT_INDEV_RESET, NULL);
 
-    /* Layer value label (aligned with Brightness value at x=230) */
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    ds_layer_plus_btn = create_pill_btn(
+        screen_obj, 30, 26,
+        lv_color_hex(0x1B2230), lv_color_hex(0x4B5B78),
+        "+", &lv_font_montserrat_16,
+        ds_layer_step_cb, (void *)(intptr_t)1);
+    lv_obj_set_pos(ds_layer_plus_btn, 216, y_pos);
+#endif
+
+    /* Layer value label */
     ds_layer_value = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ds_layer_value, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(ds_layer_value, lv_color_hex(0x007AFF), 0);
     snprintf(buf, sizeof(buf), "%d", ds_max_layers);
     lv_label_set_text(ds_layer_value, buf);
-    lv_obj_set_pos(ds_layer_value, 230, y_pos);
+    lv_obj_set_pos(ds_layer_value, ds_val_x, y_pos + (IS_ENABLED(CONFIG_ILI9341) ? 3 : 0));
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    /* Bottom tap navigation bar */
+    ds_main_btn = create_pill_btn(
+        screen_obj, 90, 28,
+        lv_color_hex(0x1B2230), lv_color_hex(0x4B5B78),
+        LV_SYMBOL_LEFT " Main", &lv_font_montserrat_12,
+        nav_btn_cb, (void *)(intptr_t)SCREEN_MAIN);
+    lv_obj_set_pos(ds_main_btn, 14, 204);
+
+    ds_actions_btn = create_pill_btn(
+        screen_obj, 90, 28,
+        lv_color_hex(0x2B1B22), lv_color_hex(0xE24A4A),
+        "Actions", &lv_font_montserrat_12,
+        nav_btn_cb, (void *)(intptr_t)SCREEN_SYSTEM_SETTINGS);
+    lv_obj_set_pos(ds_actions_btn, 115, 204);
+
+    ds_layouts_btn = create_pill_btn(
+        screen_obj, 90, 28,
+        lv_color_hex(0x172B4D), lv_color_hex(0x3B82F6),
+        "Layouts", &lv_font_montserrat_12,
+        nav_btn_cb, (void *)(intptr_t)SCREEN_PROSPECTOR_DISPLAY);
+    lv_obj_set_pos(ds_layouts_btn, 216, 204);
+#else
     /* Navigation hint */
     ds_nav_hint = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ds_nav_hint, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(ds_nav_hint, lv_color_hex(0x808080), 0);
     lv_label_set_text(ds_nav_hint, LV_SYMBOL_UP " Main");
     lv_obj_align(ds_nav_hint, LV_ALIGN_BOTTOM_MID, 0, -10);
+#endif
 
     LOG_INF("Display settings widgets created");
 }
@@ -2066,7 +2430,8 @@ static void create_system_settings_widgets(void) {
 
     /* Bootloader button (blue) - compact for version info space */
     ss_bootloader_btn = lv_btn_create(screen_obj);
-    lv_obj_set_size(ss_bootloader_btn, 200, 50);
+    lv_obj_set_size(ss_bootloader_btn, IS_ENABLED(CONFIG_ILI9341) ? 240 : 200,
+                    IS_ENABLED(CONFIG_ILI9341) ? 46 : 50);
     lv_obj_align(ss_bootloader_btn, LV_ALIGN_CENTER, 0, -10);
     lv_obj_set_style_bg_color(ss_bootloader_btn, lv_color_hex(0x4A90E2), LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(ss_bootloader_btn, lv_color_hex(0x357ABD), LV_STATE_PRESSED);
@@ -2090,7 +2455,8 @@ static void create_system_settings_widgets(void) {
 
     /* Reset button (red) - compact for version info space */
     ss_reset_btn = lv_btn_create(screen_obj);
-    lv_obj_set_size(ss_reset_btn, 200, 50);
+    lv_obj_set_size(ss_reset_btn, IS_ENABLED(CONFIG_ILI9341) ? 240 : 200,
+                    IS_ENABLED(CONFIG_ILI9341) ? 46 : 50);
     lv_obj_align(ss_reset_btn, LV_ALIGN_CENTER, 0, 50);
     lv_obj_set_style_bg_color(ss_reset_btn, lv_color_hex(0xE24A4A), LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(ss_reset_btn, lv_color_hex(0xC93A3A), LV_STATE_PRESSED);
@@ -2112,12 +2478,21 @@ static void create_system_settings_widgets(void) {
     lv_obj_set_style_text_color(rst_label, lv_color_white(), LV_STATE_DEFAULT);
     lv_obj_center(rst_label);
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    ss_nav_hint = create_pill_btn(
+        screen_obj, 120, 28,
+        lv_color_hex(0x1B2230), lv_color_hex(0x4B5B78),
+        LV_SYMBOL_LEFT " Main", &lv_font_montserrat_12,
+        nav_btn_cb, (void *)(intptr_t)SCREEN_MAIN);
+    lv_obj_align(ss_nav_hint, LV_ALIGN_BOTTOM_MID, 0, -8);
+#else
     /* Navigation hint */
     ss_nav_hint = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ss_nav_hint, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(ss_nav_hint, lv_color_hex(0x808080), 0);
     lv_label_set_text(ss_nav_hint, LV_SYMBOL_LEFT " Main");
     lv_obj_align(ss_nav_hint, LV_ALIGN_BOTTOM_MID, 0, -10);
+#endif
 
     LOG_INF("System settings widgets created");
 }
@@ -2197,7 +2572,8 @@ static void ks_create_entry(int entry_idx, int y_pos, int keyboard_index,
 
     /* Clickable container - absolute position */
     entry->container = lv_obj_create(screen_obj);
-    lv_obj_set_size(entry->container, 250, 32);
+    lv_obj_set_size(entry->container, IS_ENABLED(CONFIG_ILI9341) ? 290 : 250,
+                    IS_ENABLED(CONFIG_ILI9341) ? 34 : 32);
     lv_obj_set_pos(entry->container, 15, y_pos);
     lv_obj_set_style_bg_color(entry->container, lv_color_hex(0x1A1A1A), 0);
     lv_obj_set_style_bg_opa(entry->container, LV_OPA_COVER, 0);
@@ -2709,12 +3085,21 @@ static void create_keyboard_select_widgets(void) {
     lv_obj_add_event_cb(ks_channel_value, ks_channel_display_cb, LV_EVENT_CLICKED, NULL);
     ks_update_channel_display();
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    ks_nav_hint = create_pill_btn(
+        screen_obj, 120, 28,
+        lv_color_hex(0x1B2230), lv_color_hex(0x4B5B78),
+        LV_SYMBOL_LEFT " Main", &lv_font_montserrat_12,
+        nav_btn_cb, (void *)(intptr_t)SCREEN_MAIN);
+    lv_obj_align(ks_nav_hint, LV_ALIGN_BOTTOM_MID, 0, -8);
+#else
     /* Navigation hint */
     ks_nav_hint = lv_label_create(screen_obj);
     lv_obj_set_style_text_font(ks_nav_hint, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(ks_nav_hint, lv_color_hex(0x808080), 0);
     lv_label_set_text(ks_nav_hint, LV_SYMBOL_DOWN " Main");
     lv_obj_align(ks_nav_hint, LV_ALIGN_BOTTOM_MID, 0, -10);
+#endif
 
     /* Create initial keyboard entries */
     ks_update_entries();
@@ -2727,7 +3112,25 @@ static void create_keyboard_select_widgets(void) {
 
 /* ========== Prospector Display (Carrefinho-inspired layouts) ========== */
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+static void pd_color_btn_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    prospector_layouts_cycle_palette();
+}
+
+static void pd_next_btn_cb(lv_event_t *e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    prospector_layouts_next();
+    display_settings_set_layout((uint8_t)prospector_layouts_get_style());
+}
+#endif
+
 static void destroy_prospector_display_widgets(void) {
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    if (pd_next_btn) { lv_obj_del(pd_next_btn); pd_next_btn = NULL; }
+    if (pd_color_btn) { lv_obj_del(pd_color_btn); pd_color_btn = NULL; }
+    if (pd_main_btn) { lv_obj_del(pd_main_btn); pd_main_btn = NULL; }
+#endif
     prospector_display_active = false;
     prospector_layouts_destroy();
     LOG_INF("Prospector Display destroyed");
@@ -2748,55 +3151,120 @@ static void create_prospector_display_widgets(void) {
         prospector_layouts_set_style((prospector_layout_t)saved_layout);
     }
 
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED) && IS_ENABLED(CONFIG_ILI9341)
+    pd_main_btn = create_pill_btn(
+        screen_obj, 88, 24,
+        lv_color_hex(0x161B26), lv_color_hex(0x3B4559),
+        LV_SYMBOL_LEFT " Map", &lv_font_montserrat_12,
+        nav_btn_cb, (void *)(intptr_t)SCREEN_MAIN);
+    lv_obj_set_pos(pd_main_btn, 12, 210);
+
+    pd_color_btn = create_pill_btn(
+        screen_obj, 88, 24,
+        lv_color_hex(0x161B26), lv_color_hex(0x3B4559),
+        "Color", &lv_font_montserrat_12,
+        pd_color_btn_cb, NULL);
+    lv_obj_set_pos(pd_color_btn, 116, 210);
+
+    pd_next_btn = create_pill_btn(
+        screen_obj, 88, 24,
+        lv_color_hex(0x172B4D), lv_color_hex(0x3B82F6),
+        "Next " LV_SYMBOL_RIGHT, &lv_font_montserrat_12,
+        pd_next_btn_cb, NULL);
+    lv_obj_set_pos(pd_next_btn, 220, 210);
+#endif
+
     prospector_display_active = true;
 
     LOG_INF("Prospector Display created (%s)",
             prospector_layouts_get_name(prospector_layouts_get_style()));
 }
 
-/* ========== Swipe Processing (runs in LVGL timer = Main Thread) ========== */
+/* ========== Screen Transition & Swipe Processing (LVGL timer = Main Thread) ========== */
 
-#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
-/**
- * Helper: Register LVGL input device (call once when first settings screen shown)
- */
-static void ensure_lvgl_indev_registered(void) {
-    if (!lvgl_indev_registered) {
-        LOG_INF("Registering LVGL input device for touch interactions...");
-        int ret = touch_handler_register_lvgl_indev();
-        if (ret == 0) {
-            lvgl_indev_registered = true;
-            LOG_INF("LVGL input device registered successfully");
-        } else {
-            LOG_ERR("Failed to register LVGL input device: %d", ret);
-        }
+static void transition_to_screen(enum screen_state target) {
+    if (!screen_obj || target == current_screen) {
+        return;
     }
-}
-#else
-/* No-op when touch is disabled */
-static inline void ensure_lvgl_indev_registered(void) {}
-#endif
 
-/**
- * Process pending swipe in main thread context (LVGL timer callback)
- * This ensures all LVGL operations are thread-safe.
- *
- * DESIGN PRINCIPLE (from CLAUDE.md):
- * - ISR/Callback から LVGL API を呼ばない - フラグを立てるだけ
- * - すべての処理は Main Task で実行
- *
- * SCREEN NAVIGATION (visual finger direction):
- * - Main Screen → DOWN → Display Settings
- * - Main Screen → UP → Keyboard Select
- * - Main Screen → RIGHT → Quick Actions
- * - Display Settings → UP → Main Screen
- * - Keyboard Select → DOWN → Main Screen
- * - Quick Actions → LEFT → Main Screen
- *
- * Coordinate transform corrected - swipe directions now match user's physical gesture
- */
+    LOG_INF(">>> Transitioning: %d -> %d", current_screen, target);
+
+    switch (current_screen) {
+    case SCREEN_MAIN:
+        destroy_main_screen_widgets();
+        break;
+    case SCREEN_DISPLAY_SETTINGS:
+        display_settings_save_if_dirty();
+        destroy_display_settings_widgets();
+        break;
+    case SCREEN_SYSTEM_SETTINGS:
+        display_settings_save_if_dirty();
+        destroy_system_settings_widgets();
+        break;
+    case SCREEN_KEYBOARD_SELECT:
+        destroy_keyboard_select_widgets();
+        break;
+    case SCREEN_PROSPECTOR_DISPLAY:
+        display_settings_save_if_dirty();
+        destroy_prospector_display_widgets();
+        break;
+    }
+
+    lv_obj_clean(screen_obj);
+    lv_color_t bg = (target == SCREEN_MAIN || target == SCREEN_PROSPECTOR_DISPLAY)
+        ? lv_color_black()
+        : lv_color_hex(0x0A0A0A);
+    lv_obj_set_style_bg_color(screen_obj, bg, 0);
+    lv_obj_invalidate(screen_obj);
+
+    switch (target) {
+    case SCREEN_MAIN:
+        create_main_screen_widgets();
+        current_screen = SCREEN_MAIN;
+        scanner_msg_send_display_refresh();
+        break;
+    case SCREEN_DISPLAY_SETTINGS:
+        create_display_settings_widgets();
+        ensure_lvgl_indev_registered();
+        current_screen = SCREEN_DISPLAY_SETTINGS;
+        break;
+    case SCREEN_SYSTEM_SETTINGS:
+        create_system_settings_widgets();
+        ensure_lvgl_indev_registered();
+        current_screen = SCREEN_SYSTEM_SETTINGS;
+        break;
+    case SCREEN_KEYBOARD_SELECT:
+        create_keyboard_select_widgets();
+        ensure_lvgl_indev_registered();
+        current_screen = SCREEN_KEYBOARD_SELECT;
+        break;
+    case SCREEN_PROSPECTOR_DISPLAY:
+        create_prospector_display_widgets();
+        ensure_lvgl_indev_registered();
+        current_screen = SCREEN_PROSPECTOR_DISPLAY;
+        break;
+    }
+
+    LOG_INF(">>> Transition complete");
+}
+
 static void swipe_process_timer_cb(lv_timer_t *timer) {
     ARG_UNUSED(timer);
+
+#if IS_ENABLED(CONFIG_PROSPECTOR_TOUCH_ENABLED)
+    /* Process deferred button navigation first (safe main-thread context) */
+    int8_t nav = pending_nav_screen;
+    if (nav >= 0) {
+        pending_nav_screen = -1;
+        if (!ui_interaction_active && !transition_in_progress &&
+            nav != (int8_t)current_screen) {
+            transition_in_progress = true;
+            transition_to_screen((enum screen_state)nav);
+            transition_in_progress = false;
+        }
+        return;
+    }
+#endif
 
     /* Check for pending swipe */
     enum swipe_direction dir = pending_swipe;
@@ -2822,141 +3290,55 @@ static void swipe_process_timer_cb(lv_timer_t *timer) {
     LOG_INF("[MAIN THREAD] Processing swipe: direction=%d, current_screen=%d",
             dir, current_screen);
 
-    /* Set transition flag to protect against concurrent operations */
     transition_in_progress = true;
 
     switch (dir) {
     case SWIPE_DIRECTION_DOWN:
-        /* Prospector Display: cycle layout */
         if (current_screen == SCREEN_PROSPECTOR_DISPLAY) {
-            LOG_INF(">>> Prospector Display: next layout");
             prospector_layouts_next();
             display_settings_set_layout((uint8_t)prospector_layouts_get_style());
-            break;
-        }
-        /* Main → Display Settings OR Keyboard Select → Main */
-        if (current_screen == SCREEN_MAIN) {
-            LOG_INF(">>> Transitioning: MAIN -> DISPLAY_SETTINGS");
-            destroy_main_screen_widgets();
-            lv_obj_clean(screen_obj);
-            lv_obj_set_style_bg_color(screen_obj, lv_color_hex(0x0A0A0A), 0);
-            lv_obj_invalidate(screen_obj);
-            create_display_settings_widgets();
-            ensure_lvgl_indev_registered();  /* Register for slider/switch touch */
-            current_screen = SCREEN_DISPLAY_SETTINGS;
-            LOG_INF(">>> Transition complete");
+        } else if (current_screen == SCREEN_MAIN) {
+            transition_to_screen(SCREEN_DISPLAY_SETTINGS);
         } else if (current_screen == SCREEN_KEYBOARD_SELECT) {
-            LOG_INF(">>> Transitioning: KEYBOARD_SELECT -> MAIN");
-            destroy_keyboard_select_widgets();
-            lv_obj_clean(screen_obj);
-            lv_obj_set_style_bg_color(screen_obj, lv_color_black(), 0);
-            lv_obj_invalidate(screen_obj);
-            create_main_screen_widgets();
-            current_screen = SCREEN_MAIN;
-            scanner_msg_send_display_refresh();
-            LOG_INF(">>> Transition complete");
+            transition_to_screen(SCREEN_MAIN);
         }
         break;
 
     case SWIPE_DIRECTION_UP:
-        /* Prospector Display: cycle layout (reverse) */
         if (current_screen == SCREEN_PROSPECTOR_DISPLAY) {
-            LOG_INF(">>> Prospector Display: prev layout");
             prospector_layouts_prev();
             display_settings_set_layout((uint8_t)prospector_layouts_get_style());
-            break;
-        }
-        /* Display Settings → Main OR Main → Keyboard Select */
-        if (current_screen == SCREEN_DISPLAY_SETTINGS) {
-            LOG_INF(">>> Transitioning: DISPLAY_SETTINGS -> MAIN");
-            display_settings_save_if_dirty();
-            destroy_display_settings_widgets();
-            lv_obj_clean(screen_obj);
-            lv_obj_set_style_bg_color(screen_obj, lv_color_black(), 0);
-            lv_obj_invalidate(screen_obj);
-            create_main_screen_widgets();
-            current_screen = SCREEN_MAIN;
-            scanner_msg_send_display_refresh();
-            LOG_INF(">>> Transition complete");
+        } else if (current_screen == SCREEN_DISPLAY_SETTINGS) {
+            transition_to_screen(SCREEN_MAIN);
         } else if (current_screen == SCREEN_MAIN) {
-            LOG_INF(">>> Transitioning: MAIN -> KEYBOARD_SELECT");
-            destroy_main_screen_widgets();
-            lv_obj_clean(screen_obj);
-            lv_obj_set_style_bg_color(screen_obj, lv_color_hex(0x0A0A0A), 0);
-            lv_obj_invalidate(screen_obj);
-            create_keyboard_select_widgets();
-            ensure_lvgl_indev_registered();  /* Register for keyboard entry touch */
-            current_screen = SCREEN_KEYBOARD_SELECT;
-            LOG_INF(">>> Transition complete");
+            transition_to_screen(SCREEN_KEYBOARD_SELECT);
         }
         break;
 
     case SWIPE_DIRECTION_LEFT:
-        /* Main → Pong Wars OR Quick Actions → Main */
         if (current_screen == SCREEN_MAIN) {
-            LOG_INF(">>> Transitioning: MAIN -> PROSPECTOR_DISPLAY");
-            destroy_main_screen_widgets();
-            lv_obj_clean(screen_obj);
-            lv_obj_set_style_bg_color(screen_obj, lv_color_black(), 0);
-            lv_obj_invalidate(screen_obj);
-            create_prospector_display_widgets();
-            ensure_lvgl_indev_registered();  /* Register for tap-to-reset */
-            current_screen = SCREEN_PROSPECTOR_DISPLAY;
-            LOG_INF(">>> Transition complete");
+            transition_to_screen(SCREEN_PROSPECTOR_DISPLAY);
         } else if (current_screen == SCREEN_SYSTEM_SETTINGS) {
-            LOG_INF(">>> Transitioning: QUICK_ACTIONS -> MAIN");
-            display_settings_save_if_dirty();
-            destroy_system_settings_widgets();
-            lv_obj_clean(screen_obj);
-            lv_obj_set_style_bg_color(screen_obj, lv_color_black(), 0);
-            lv_obj_invalidate(screen_obj);
-            create_main_screen_widgets();
-            current_screen = SCREEN_MAIN;
-            scanner_msg_send_display_refresh();
-            LOG_INF(">>> Transition complete");
+            transition_to_screen(SCREEN_MAIN);
         } else if (current_screen == SCREEN_KEYBOARD_SELECT) {
-            /* Channel decrement on left swipe */
-            ks_close_channel_popup();  /* Close popup if open */
+            ks_close_channel_popup();
             ks_channel_decrement();
-            LOG_INF(">>> Keyboard Select: Channel decremented");
         }
         break;
 
     case SWIPE_DIRECTION_RIGHT:
-        /* Pong Wars → Main OR Main → Quick Actions */
         if (current_screen == SCREEN_PROSPECTOR_DISPLAY) {
-            LOG_INF(">>> Transitioning: PROSPECTOR_DISPLAY -> MAIN");
-            display_settings_save_if_dirty();
-            destroy_prospector_display_widgets();
-            lv_obj_clean(screen_obj);
-            lv_obj_set_style_bg_color(screen_obj, lv_color_black(), 0);
-            lv_obj_invalidate(screen_obj);
-            create_main_screen_widgets();
-            current_screen = SCREEN_MAIN;
-            scanner_msg_send_display_refresh();
-            LOG_INF(">>> Transition complete");
+            transition_to_screen(SCREEN_MAIN);
         } else if (current_screen == SCREEN_MAIN) {
-            LOG_INF(">>> Transitioning: MAIN -> QUICK_ACTIONS");
-            destroy_main_screen_widgets();
-            lv_obj_clean(screen_obj);
-            lv_obj_set_style_bg_color(screen_obj, lv_color_hex(0x0A0A0A), 0);
-            lv_obj_invalidate(screen_obj);
-            create_system_settings_widgets();
-            ensure_lvgl_indev_registered();  /* Register for button touch */
-            current_screen = SCREEN_SYSTEM_SETTINGS;
-            LOG_INF(">>> Transition complete");
+            transition_to_screen(SCREEN_SYSTEM_SETTINGS);
         } else if (current_screen == SCREEN_KEYBOARD_SELECT) {
-            /* Channel increment on right swipe */
-            ks_close_channel_popup();  /* Close popup if open */
+            ks_close_channel_popup();
             ks_channel_increment();
-            LOG_INF(">>> Keyboard Select: Channel incremented");
         }
         break;
 
     case SWIPE_DIRECTION_DOUBLE_TAP:
-        /* Double-tap: cycle color palette on Prospector Display */
         if (current_screen == SCREEN_PROSPECTOR_DISPLAY) {
-            LOG_INF(">>> Prospector Display: cycle palette (double-tap)");
             prospector_layouts_cycle_palette();
         }
         break;
@@ -2967,7 +3349,6 @@ static void swipe_process_timer_cb(lv_timer_t *timer) {
         break;
     }
 
-    /* Clear transition flag */
     transition_in_progress = false;
 }
 

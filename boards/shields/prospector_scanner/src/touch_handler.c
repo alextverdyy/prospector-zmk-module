@@ -29,8 +29,18 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #error "Touch sensor device tree node not found"
 #endif
 
-// Swipe gesture detection settings
-#define SWIPE_THRESHOLD 30  // Minimum pixels for valid swipe (adjusted for 180° rotated display)
+// Swipe gesture detection settings and logical bounds
+#define SWIPE_THRESHOLD 30
+#if IS_ENABLED(CONFIG_ILI9341)
+#define TOUCH_LOGICAL_MAX_X 319
+#define TOUCH_LOGICAL_MAX_Y 239
+#define TOUCH_XPT_SWAP_XY   1
+#define TOUCH_XPT_INVERT_X  0
+#define TOUCH_XPT_INVERT_Y  1
+#else
+#define TOUCH_LOGICAL_MAX_X 279
+#define TOUCH_LOGICAL_MAX_Y 239
+#endif
 
 // Touch event state
 static struct touch_event_data last_event = {0};
@@ -202,9 +212,16 @@ static void touch_input_callback(struct input_event *evt, void *user_data) {
                     int16_t raw_dy = current_y - swipe_state.start_y;
 
                     // COORDINATE TRANSFORM for rotated display
+#if IS_ENABLED(CONFIG_ILI9341)
+                    int16_t raw_a = TOUCH_XPT_SWAP_XY ? raw_dy : raw_dx;
+                    int16_t raw_b = TOUCH_XPT_SWAP_XY ? raw_dx : raw_dy;
+                    int16_t dx = TOUCH_XPT_INVERT_X ? -raw_a : raw_a;
+                    int16_t dy = TOUCH_XPT_INVERT_Y ? -raw_b : raw_b;
+#else
                     // Touch Y → Display X (direct), Touch X → Display Y (inverted)
                     int16_t dx = raw_dy;   // X: direct mapping
                     int16_t dy = -raw_dx;  // Y: inverted
+#endif
 
                     int16_t abs_dx = (dx < 0) ? -dx : dx;
                     int16_t abs_dy = (dy < 0) ? -dy : dy;
@@ -263,17 +280,24 @@ INPUT_CALLBACK_DEFINE(DEVICE_DT_GET(TOUCH_NODE), touch_input_callback, NULL);
 static void lvgl_input_read(lv_indev_t *indev, lv_indev_data_t *data) {
     ARG_UNUSED(indev);
 
+#if IS_ENABLED(CONFIG_ILI9341)
+    int32_t raw_a = TOUCH_XPT_SWAP_XY ? current_y : current_x;
+    int32_t raw_b = TOUCH_XPT_SWAP_XY ? current_x : current_y;
+    int32_t logical_x = TOUCH_XPT_INVERT_X ? (TOUCH_LOGICAL_MAX_X - raw_a) : raw_a;
+    int32_t logical_y = TOUCH_XPT_INVERT_Y ? (TOUCH_LOGICAL_MAX_Y - raw_b) : raw_b;
+#else
     // Transform coordinates: swap X/Y axes
     // Touch panel Y axis maps to display X axis (direct, no inversion)
     // Touch panel X axis maps to display Y axis (inverted)
-    int32_t logical_x = current_y;           // Direct mapping
-    int32_t logical_y = 239 - current_x;     // Inverted
+    int32_t logical_x = current_y;                    // Direct mapping
+    int32_t logical_y = TOUCH_LOGICAL_MAX_Y - current_x;     // Inverted
+#endif
 
     // Clamp to valid range
     if (logical_x < 0) logical_x = 0;
-    if (logical_x > 279) logical_x = 279;
+    if (logical_x > TOUCH_LOGICAL_MAX_X) logical_x = TOUCH_LOGICAL_MAX_X;
     if (logical_y < 0) logical_y = 0;
-    if (logical_y > 239) logical_y = 239;
+    if (logical_y > TOUCH_LOGICAL_MAX_Y) logical_y = TOUCH_LOGICAL_MAX_Y;
 
     data->point.x = logical_x;
     data->point.y = logical_y;
@@ -299,8 +323,12 @@ int touch_handler_init(void) {
         return -ENODEV;
     }
 
+#if IS_ENABLED(CONFIG_ILI9341)
+    LOG_INF("Touch handler initialized: XPT2046 on SPI (320x240)");
+#else
     LOG_INF("Touch handler initialized: CST816S on I2C");
     LOG_INF("Touch panel size: 240x280 (Waveshare 1.69\" Round LCD)");
+#endif
     LOG_INF("✅ Using ZMK event system for thread-safe LVGL operations");
     LOG_INF("⚠️ LVGL indev will be registered later by scanner_display.c");
 

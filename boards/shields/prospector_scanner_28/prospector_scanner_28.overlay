@@ -88,7 +88,23 @@
     pinctrl-0 = <&spi3_default>;
     pinctrl-1 = <&spi3_sleep>;
     pinctrl-names = "default", "sleep";
-    cs-gpios = <&xiao_d 1 GPIO_ACTIVE_LOW>;  /* D1 = P0.03 = LCD CS */
+    cs-gpios = <&xiao_d 1 GPIO_ACTIVE_LOW>,  /* D1 = P0.03 = LCD CS (reg 0) */
+               <&xiao_d 4 GPIO_ACTIVE_LOW>;  /* D4 = P0.04 = Touch CS (reg 1) */
+
+    touch_sensor: xpt2046@1 {
+        compatible = "xptek,xpt2046";
+        reg = <1>;
+        spi-max-frequency = <2000000>;
+        int-gpios = <&xiao_d 0 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; /* D0 = P0.02 = T_IRQ */
+        touchscreen-size-x = <240>;
+        touchscreen-size-y = <320>;
+        min-x = <200>;
+        max-x = <3850>;
+        min-y = <200>;
+        max-y = <3850>;
+        z-threshold = <250>;
+        reads = <4>;
+    };
 };
 
 / {

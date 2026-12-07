@@ -240,8 +240,9 @@ config PROSPECTOR_TOUCH_ENABLED
     default y
     depends on PROSPECTOR_MODE_SCANNER
     select INPUT
-    select INPUT_CST816S
-    select INPUT_CST816S_INTERRUPT
+    select INPUT_CST816S if DT_HAS_HYNITRON_CST816S_ENABLED
+    select INPUT_CST816S_INTERRUPT if DT_HAS_HYNITRON_CST816S_ENABLED
+    select INPUT_XPT2046 if DT_HAS_XPTEK_XPT2046_ENABLED
     select ZMK_POINTING
     help
       Enable touch panel support for swipe gestures and settings screens.
@@ -249,7 +250,7 @@ config PROSPECTOR_TOUCH_ENABLED
       Touch-enabled version includes: swipe navigation, display settings, system settings.
       Non-touch version shows: main status display with signal strength widget.
 
-      This automatically enables INPUT, INPUT_CST816S drivers when selected.
+      This automatically enables INPUT and the configured touch controller driver when selected.
 
 config PROSPECTOR_DEFAULT_LAYOUT
     int "Default display layout"
