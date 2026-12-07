@@ -1053,22 +1053,38 @@ static uint8_t normalize_mod_bits(uint8_t mods) {
 }
 
 #if IS_ENABLED(CONFIG_ILI9341)
-static bool key_uses_font_12(const char *label, int16_t box_w) {
+static const lv_font_t *select_key_font(const char *label, int16_t box_w) {
     if (!label || box_w < 24) {
-        return false;
+        return &lv_font_montserrat_10;
     }
-    int max_len = 0;
+    int max_glyphs = 0;
     int cur = 0;
-    for (const char *p = label; *p != '\0'; p++) {
+    int lines = 1;
+    bool has_symbol = false;
+    for (const uint8_t *p = (const uint8_t *)label; *p != '\0'; p++) {
         if (*p == '\n') {
-            if (cur > max_len) max_len = cur;
+            if (cur > max_glyphs) max_glyphs = cur;
             cur = 0;
-        } else {
+            lines++;
+        } else if ((*p & 0xC0) != 0x80) {
+            /* Count UTF-8 codepoints, not bytes (LV_SYMBOL_* is 3 bytes) */
             cur++;
+            if (*p >= 0xE0) {
+                has_symbol = true;
+            }
         }
     }
-    if (cur > max_len) max_len = cur;
-    return (box_w >= 40) ? (max_len <= 4) : (max_len <= 2);
+    if (cur > max_glyphs) max_glyphs = cur;
+
+    /* Crisp 16px icons for single-line icon-only keys (and 2-icon thumb like Play/Pause) */
+    if (lines == 1 && has_symbol &&
+        ((box_w >= 40 && max_glyphs <= 2) || (box_w >= 24 && max_glyphs == 1))) {
+        return &lv_font_montserrat_16;
+    }
+    if ((box_w >= 40 && max_glyphs <= 4) || (box_w >= 24 && max_glyphs <= 2)) {
+        return &lv_font_montserrat_12;
+    }
+    return &lv_font_montserrat_10;
 }
 #endif
 
@@ -1096,10 +1112,7 @@ static void update_keymap_grid(int layer, uint8_t mods, bool is_scanning) {
 
         const struct km_key_entry *entry = &km_layers[grid_layer][i];
 #if IS_ENABLED(CONFIG_ILI9341)
-        const lv_font_t *key_font = key_uses_font_12(entry->label, km_key_geom[i].w)
-            ? &lv_font_montserrat_12
-            : &lv_font_montserrat_10;
-        lv_obj_set_style_text_font(lbl, key_font, 0);
+        lv_obj_set_style_text_font(lbl, select_key_font(entry->label, km_key_geom[i].w), 0);
 #endif
         lv_label_set_text_static(lbl, entry->label);
         lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);

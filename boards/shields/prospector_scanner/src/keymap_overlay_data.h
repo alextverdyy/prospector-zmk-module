@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <lvgl.h>
 
 #define KM_LAYER_COUNT 7
 #define KM_KEY_COUNT 38
@@ -67,20 +68,20 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { "ESC", 4, 0x00 }, /* 32 */
         { "SPC\nNAV", 3, 0x00 }, /* 33 */
         { "SHF\nRPT", 2, 0x08 }, /* 34 */
-        { "RET\nFN", 3, 0x00 }, /* 35 */
-        { "BS\nSYM", 3, 0x00 }, /* 36 */
+        { LV_SYMBOL_NEW_LINE "\nFN", 3, 0x00 }, /* 35 */
+        { LV_SYMBOL_BACKSPACE "\nSYM", 3, 0x00 }, /* 36 */
         { "NUM", 3, 0x00 }, /* 37 */
     },
     /* NAV */
     {
-        { "QUT", 4, 0x00 }, /* 0 */
+        { LV_SYMBOL_POWER, 4, 0x00 }, /* 0 */
         { "G-`", 4, 0x00 }, /* 1 */
         { "<TB", 4, 0x00 }, /* 2 */
-        { "SWP", 4, 0x00 }, /* 3 */
-        { "CLS", 4, 0x00 }, /* 4 */
-        { "PGU", 4, 0x00 }, /* 5 */
-        { "BS\nW", 4, 0x00 }, /* 6 */
-        { "UP\n^^", 4, 0x00 }, /* 7 */
+        { LV_SYMBOL_LOOP, 4, 0x00 }, /* 3 */
+        { LV_SYMBOL_CLOSE, 4, 0x00 }, /* 4 */
+        { "PG\n" LV_SYMBOL_UP, 4, 0x00 }, /* 5 */
+        { LV_SYMBOL_BACKSPACE "\nW", 4, 0x00 }, /* 6 */
+        { LV_SYMBOL_UP "\n^^", 4, 0x00 }, /* 7 */
         { "DL\nW", 4, 0x00 }, /* 8 */
         { ".", 1, 0x00 }, /* 9 */
         { "CTL", 2, 0x01 }, /* 10 */
@@ -88,16 +89,16 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { "GUI", 2, 0x04 }, /* 12 */
         { "SHF", 2, 0x08 }, /* 13 */
         { ".", 1, 0x00 }, /* 14 */
-        { "PGD", 4, 0x00 }, /* 15 */
-        { "LT\n<<", 4, 0x00 }, /* 16 */
-        { "DN\nvv", 4, 0x00 }, /* 17 */
-        { "RT\n>>", 4, 0x00 }, /* 18 */
-        { "RET", 4, 0x00 }, /* 19 */
+        { "PG\n" LV_SYMBOL_DOWN, 4, 0x00 }, /* 15 */
+        { LV_SYMBOL_LEFT "\n<<", 4, 0x00 }, /* 16 */
+        { LV_SYMBOL_DOWN "\nvv", 4, 0x00 }, /* 17 */
+        { LV_SYMBOL_RIGHT "\n>>", 4, 0x00 }, /* 18 */
+        { LV_SYMBOL_NEW_LINE, 4, 0x00 }, /* 19 */
         { "^S", 4, 0x00 }, /* 20 */
         { "UND", 4, 0x00 }, /* 21 */
         { "RDO", 4, 0x00 }, /* 22 */
-        { "CPY", 4, 0x00 }, /* 23 */
-        { "PST", 4, 0x00 }, /* 24 */
+        { LV_SYMBOL_COPY, 4, 0x00 }, /* 23 */
+        { LV_SYMBOL_PASTE, 4, 0x00 }, /* 24 */
         { "^S", 4, 0x00 }, /* 25 */
         { "INS", 4, 0x00 }, /* 26 */
         { "TAB", 4, 0x00 }, /* 27 */
@@ -109,7 +110,7 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { ".", 1, 0x00 }, /* 33 */
         { ".", 1, 0x00 }, /* 34 */
         { ".", 1, 0x00 }, /* 35 */
-        { "CNC", 4, 0x00 }, /* 36 */
+        { LV_SYMBOL_CLOSE, 4, 0x00 }, /* 36 */
         { "NUM", 3, 0x00 }, /* 37 */
     },
     /* FN */
@@ -118,11 +119,11 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { "F7", 0, 0x00 }, /* 1 */
         { "F8", 0, 0x00 }, /* 2 */
         { "F9", 0, 0x00 }, /* 3 */
-        { "PSC", 4, 0x00 }, /* 4 */
+        { LV_SYMBOL_IMAGE, 4, 0x00 }, /* 4 */
         { ".", 1, 0x00 }, /* 5 */
-        { "|<", 4, 0x00 }, /* 6 */
-        { "V+", 4, 0x00 }, /* 7 */
-        { ">|", 4, 0x00 }, /* 8 */
+        { LV_SYMBOL_PREV, 4, 0x00 }, /* 6 */
+        { LV_SYMBOL_VOLUME_MAX, 4, 0x00 }, /* 7 */
+        { LV_SYMBOL_NEXT, 4, 0x00 }, /* 8 */
         { "B+", 4, 0x00 }, /* 9 */
         { "F11\nC", 2, 0x01 }, /* 10 */
         { "F4\nA", 2, 0x02 }, /* 11 */
@@ -130,9 +131,9 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { "F6\nS", 2, 0x08 }, /* 13 */
         { ".", 1, 0x00 }, /* 14 */
         { ".", 1, 0x00 }, /* 15 */
-        { "D<\nS", 2, 0x08 }, /* 16 */
-        { "V-\nG", 2, 0x04 }, /* 17 */
-        { "D>\nA", 2, 0x02 }, /* 18 */
+        { "D" LV_SYMBOL_LEFT "\nS", 2, 0x08 }, /* 16 */
+        { LV_SYMBOL_VOLUME_MID "\nG", 2, 0x04 }, /* 17 */
+        { "D" LV_SYMBOL_RIGHT "\nA", 2, 0x02 }, /* 18 */
         { "B-\nC", 2, 0x01 }, /* 19 */
         { "^S", 4, 0x00 }, /* 20 */
         { "F10", 0, 0x00 }, /* 21 */
@@ -142,15 +143,15 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { ".", 1, 0x00 }, /* 25 */
         { "PN\nA", 4, 0x00 }, /* 26 */
         { "PN\nW", 4, 0x00 }, /* 27 */
-        { "OVR", 4, 0x00 }, /* 28 */
+        { LV_SYMBOL_EYE_OPEN, 4, 0x00 }, /* 28 */
         { ".", 1, 0x00 }, /* 29 */
         { ".", 1, 0x00 }, /* 30 */
         { "TB", 4, 0x00 }, /* 31 */
         { "ESC", 4, 0x00 }, /* 32 */
         { ".", 1, 0x00 }, /* 33 */
-        { "PP", 4, 0x00 }, /* 34 */
+        { LV_SYMBOL_PLAY LV_SYMBOL_PAUSE, 4, 0x00 }, /* 34 */
         { ".", 1, 0x00 }, /* 35 */
-        { "MUT", 4, 0x00 }, /* 36 */
+        { LV_SYMBOL_MUTE, 4, 0x00 }, /* 36 */
         { "NUM", 3, 0x00 }, /* 37 */
     },
     /* NUM */
@@ -243,20 +244,20 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { "LC", 4, 0x00 }, /* 3 */
         { "RC", 4, 0x00 }, /* 4 */
         { ".", 1, 0x00 }, /* 5 */
-        { "PGU", 4, 0x00 }, /* 6 */
-        { "M^", 4, 0x00 }, /* 7 */
-        { "PGD", 4, 0x00 }, /* 8 */
+        { "PG\n" LV_SYMBOL_UP, 4, 0x00 }, /* 6 */
+        { "M\n" LV_SYMBOL_UP, 4, 0x00 }, /* 7 */
+        { "PG\n" LV_SYMBOL_DOWN, 4, 0x00 }, /* 8 */
         { ".", 1, 0x00 }, /* 9 */
-        { "W<", 4, 0x00 }, /* 10 */
-        { "Wv", 4, 0x00 }, /* 11 */
-        { "W^", 4, 0x00 }, /* 12 */
-        { "W>", 4, 0x00 }, /* 13 */
+        { "W\n" LV_SYMBOL_LEFT, 4, 0x00 }, /* 10 */
+        { "W\n" LV_SYMBOL_DOWN, 4, 0x00 }, /* 11 */
+        { "W\n" LV_SYMBOL_UP, 4, 0x00 }, /* 12 */
+        { "W\n" LV_SYMBOL_RIGHT, 4, 0x00 }, /* 13 */
         { ".", 1, 0x00 }, /* 14 */
-        { "W<", 4, 0x00 }, /* 15 */
-        { "M<", 4, 0x00 }, /* 16 */
-        { "Mv", 4, 0x00 }, /* 17 */
-        { "M>", 4, 0x00 }, /* 18 */
-        { "W>", 4, 0x00 }, /* 19 */
+        { "W\n" LV_SYMBOL_LEFT, 4, 0x00 }, /* 15 */
+        { "M\n" LV_SYMBOL_LEFT, 4, 0x00 }, /* 16 */
+        { "M\n" LV_SYMBOL_DOWN, 4, 0x00 }, /* 17 */
+        { "M\n" LV_SYMBOL_RIGHT, 4, 0x00 }, /* 18 */
+        { "W\n" LV_SYMBOL_RIGHT, 4, 0x00 }, /* 19 */
         { "^S", 4, 0x00 }, /* 20 */
         { "MB1", 4, 0x00 }, /* 21 */
         { "MB2", 4, 0x00 }, /* 22 */
@@ -272,39 +273,39 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { "ESC", 4, 0x00 }, /* 32 */
         { ".", 1, 0x00 }, /* 33 */
         { ".", 1, 0x00 }, /* 34 */
-        { "W^", 4, 0x00 }, /* 35 */
-        { "Wv", 4, 0x00 }, /* 36 */
+        { "W\n" LV_SYMBOL_UP, 4, 0x00 }, /* 35 */
+        { "W\n" LV_SYMBOL_DOWN, 4, 0x00 }, /* 36 */
         { "NUM", 3, 0x00 }, /* 37 */
     },
     /* SYS */
     {
-        { "B0\nLN", 4, 0x00 }, /* 0 */
-        { "B1\nMC", 4, 0x00 }, /* 1 */
-        { "B2\nWN", 4, 0x00 }, /* 2 */
-        { "BT3", 4, 0x00 }, /* 3 */
-        { "BT\nCL", 4, 0x00 }, /* 4 */
+        { LV_SYMBOL_BLUETOOTH "0\nLN", 4, 0x00 }, /* 0 */
+        { LV_SYMBOL_BLUETOOTH "1\nMC", 4, 0x00 }, /* 1 */
+        { LV_SYMBOL_BLUETOOTH "2\nWN", 4, 0x00 }, /* 2 */
+        { LV_SYMBOL_BLUETOOTH "3", 4, 0x00 }, /* 3 */
+        { LV_SYMBOL_TRASH "\nBT", 4, 0x00 }, /* 4 */
         { "LIN", 4, 0x00 }, /* 5 */
         { "MAC", 4, 0x00 }, /* 6 */
         { "WIN", 4, 0x00 }, /* 7 */
-        { "BAT", 4, 0x00 }, /* 8 */
-        { "CON", 4, 0x00 }, /* 9 */
-        { "USB", 4, 0x00 }, /* 10 */
-        { "BLE", 4, 0x00 }, /* 11 */
-        { "BT\n<P", 4, 0x00 }, /* 12 */
-        { "BT\n>N", 4, 0x00 }, /* 13 */
-        { "BOT", 4, 0x00 }, /* 14 */
-        { "BOT", 4, 0x00 }, /* 15 */
+        { LV_SYMBOL_BATTERY_FULL, 4, 0x00 }, /* 8 */
+        { LV_SYMBOL_WIFI, 4, 0x00 }, /* 9 */
+        { LV_SYMBOL_USB, 4, 0x00 }, /* 10 */
+        { LV_SYMBOL_BLUETOOTH, 4, 0x00 }, /* 11 */
+        { LV_SYMBOL_BLUETOOTH "\n" LV_SYMBOL_LEFT, 4, 0x00 }, /* 12 */
+        { LV_SYMBOL_BLUETOOTH "\n" LV_SYMBOL_RIGHT, 4, 0x00 }, /* 13 */
+        { LV_SYMBOL_UPLOAD, 4, 0x00 }, /* 14 */
+        { LV_SYMBOL_UPLOAD, 4, 0x00 }, /* 15 */
         { ".", 1, 0x00 }, /* 16 */
         { ".", 1, 0x00 }, /* 17 */
         { ".", 1, 0x00 }, /* 18 */
         { ".", 1, 0x00 }, /* 19 */
         { "^S", 4, 0x00 }, /* 20 */
-        { "STU", 4, 0x00 }, /* 21 */
+        { LV_SYMBOL_SETTINGS, 4, 0x00 }, /* 21 */
         { ".", 1, 0x00 }, /* 22 */
         { ".", 1, 0x00 }, /* 23 */
         { ".", 1, 0x00 }, /* 24 */
-        { "RST", 4, 0x00 }, /* 25 */
-        { "RST", 4, 0x00 }, /* 26 */
+        { LV_SYMBOL_REFRESH, 4, 0x00 }, /* 25 */
+        { LV_SYMBOL_REFRESH, 4, 0x00 }, /* 26 */
         { ".", 1, 0x00 }, /* 27 */
         { ".", 1, 0x00 }, /* 28 */
         { ".", 1, 0x00 }, /* 29 */
