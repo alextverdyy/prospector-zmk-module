@@ -123,7 +123,7 @@
             mipi-max-frequency = <8000000>;
             mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
             pixel-format = <0>;  /* RGB565 */
-            rotation = <90>;     /* 240x320 -> 320x240 landscape */
+            rotation = <270>;    /* 240x320 -> 320x240 landscape (rotated 180 deg) */
             width = <240>;
             height = <320>;
         };
