@@ -1,0 +1,115 @@
+/*
+ * Prospector Dongle 2.8" SPI TFT (ILI9341, 320x240 landscape + XPT2046 touch)
+ * Hardware MISO is kept on D9 (P1.14) for XPT2046 touch sharing SPI3.
+ * kscan / USB console omitted so it composes cleanly with split dongle shields.
+ */
+
+/ {
+    chosen {
+        zmk,display = &ili9341;
+        zephyr,display = &ili9341;
+    };
+
+    /* PWM backlight control - Pin D6 = P1.11 */
+    pwmleds {
+        compatible = "pwm-leds";
+        backlight: backlight {
+            pwms = <&pwm0 0 PWM_USEC(500) PWM_POLARITY_NORMAL>;
+            label = "Backlight";
+        };
+    };
+
+    aliases {
+        led0 = &backlight;
+    };
+};
+
+&spi2 {
+    status = "disabled";
+};
+
+&pinctrl {
+    pwm0_default: pwm0_default {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 1, 11)>;  /* D6 = P1.11 = LED */
+        };
+    };
+
+    pwm0_sleep: pwm0_sleep {
+        group1 {
+            psels = <NRF_PSEL(PWM_OUT0, 1, 11)>;
+            low-power-enable;
+        };
+    };
+
+    spi3_default: spi3_default {
+        group1 {
+            psels = <NRF_PSEL(SPIM_SCK, 1, 13)>,   /* D8  = P1.13 = SCK */
+                    <NRF_PSEL(SPIM_MOSI, 1, 15)>,  /* D10 = P1.15 = SDI(MOSI) */
+                    <NRF_PSEL(SPIM_MISO, 1, 14)>;  /* D9  = P1.14 = SDO(MISO) */
+        };
+    };
+
+    spi3_sleep: spi3_sleep {
+        group1 {
+            psels = <NRF_PSEL(SPIM_SCK, 1, 13)>,
+                    <NRF_PSEL(SPIM_MOSI, 1, 15)>,
+                    <NRF_PSEL(SPIM_MISO, 1, 14)>;
+            low-power-enable;
+        };
+    };
+};
+
+&pwm0 {
+    status = "okay";
+    pinctrl-0 = <&pwm0_default>;
+    pinctrl-1 = <&pwm0_sleep>;
+    pinctrl-names = "default", "sleep";
+};
+
+&spi3 {
+    status = "okay";
+    pinctrl-0 = <&spi3_default>;
+    pinctrl-1 = <&spi3_sleep>;
+    pinctrl-names = "default", "sleep";
+    cs-gpios = <&xiao_d 1 GPIO_ACTIVE_LOW>,  /* D1 = P0.03 = LCD CS (reg 0) */
+               <&xiao_d 4 GPIO_ACTIVE_LOW>;  /* D4 = P0.04 = Touch CS (reg 1) */
+
+    touch_sensor: xpt2046@1 {
+        compatible = "xptek,xpt2046";
+        reg = <1>;
+        spi-max-frequency = <2000000>;
+        int-gpios = <&xiao_d 0 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; /* D0 = P0.02 = T_IRQ */
+        touchscreen-size-x = <240>;
+        touchscreen-size-y = <320>;
+        min-x = <200>;
+        max-x = <3850>;
+        min-y = <200>;
+        max-y = <3850>;
+        z-threshold = <250>;
+        reads = <4>;
+    };
+};
+
+/ {
+    mipi_dbi {
+        compatible = "zephyr,mipi-dbi-spi";
+        spi-dev = <&spi3>;
+        dc-gpios = <&xiao_d 7 GPIO_ACTIVE_HIGH>;   /* D7 = P1.12 = DC */
+        reset-gpios = <&xiao_d 3 GPIO_ACTIVE_LOW>; /* D3 = P0.29 = RESET */
+        write-only;
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        ili9341: ili9341@0 {
+            compatible = "ilitek,ili9341";
+            reg = <0>;
+            mipi-max-frequency = <8000000>;
+            mipi-mode = "MIPI_DBI_MODE_SPI_4WIRE";
+            pixel-format = <0>;  /* RGB565 */
+            rotation = <270>;    /* 240x320 -> 320x240 landscape (rotated 180 deg) */
+            width = <240>;
+            height = <320>;
+        };
+    };
+};

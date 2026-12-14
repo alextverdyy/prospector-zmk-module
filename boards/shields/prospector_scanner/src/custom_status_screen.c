@@ -858,7 +858,7 @@ static void format_layer_name(int layer, const char *layer_name, char *out, size
 #define KM_LAYER_NAME_X      6
 #define KM_LAYER_Y           6
 #define KM_LAYER_DOTS_X0     76
-#define KM_LAYER_DOTS_STEP   13
+#define KM_LAYER_DOTS_STEP   11
 #define KM_DOT_ACT_SZ        9
 #define KM_DOT_ACT_Y         11
 #define KM_DOT_ACT_OFF       4

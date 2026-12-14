@@ -235,15 +235,40 @@ config PROSPECTOR_MODE_SCANNER
       Enable scanner mode to receive status advertisements from ZMK keyboards.
       In this mode, Prospector acts as a standalone status display device.
 
+config PROSPECTOR_MODE_DONGLE
+    bool "Enable Prospector Dongle Mode (direct local ZMK central status)"
+    default n
+    depends on !PROSPECTOR_MODE_SCANNER
+    help
+      Enable dongle mode where the Prospector display runs directly on the
+      ZMK Split Central dongle. Display updates are fed locally from ZMK
+      central events instead of BLE advertisement scanning.
+
+config PROSPECTOR_DONGLE_LEFT_PERIPHERAL
+    int "Peripheral index for LEFT keyboard half in dongle mode"
+    default 0
+    range 0 2
+    depends on PROSPECTOR_MODE_DONGLE
+    help
+      Which split peripheral index corresponds to the LEFT keyboard half.
+
+config PROSPECTOR_DONGLE_RIGHT_PERIPHERAL
+    int "Peripheral index for RIGHT keyboard half in dongle mode"
+    default 1
+    range 0 2
+    depends on PROSPECTOR_MODE_DONGLE
+    help
+      Which split peripheral index corresponds to the RIGHT keyboard half.
+
 config PROSPECTOR_TOUCH_ENABLED
     bool "Enable touch panel support"
     default y
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     select INPUT
     select INPUT_CST816S if DT_HAS_HYNITRON_CST816S_ENABLED
     select INPUT_CST816S_INTERRUPT if DT_HAS_HYNITRON_CST816S_ENABLED
     select INPUT_XPT2046 if DT_HAS_XPTEK_XPT2046_ENABLED
-    select ZMK_POINTING if !SHIELD_PROSPECTOR_SCANNER_28
+    select ZMK_POINTING if !SHIELD_PROSPECTOR_SCANNER_28 && !SHIELD_PROSPECTOR_DONGLE_28
     help
       Enable touch panel support for swipe gestures and settings screens.
       When disabled, the scanner displays status only without user interaction.
@@ -256,7 +281,7 @@ config PROSPECTOR_DEFAULT_LAYOUT
     int "Default display layout"
     default 0
     range 0 3
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Select the default display layout at startup.
       In touch mode, this sets the initial layout (changeable via swipe).
@@ -270,7 +295,7 @@ config PROSPECTOR_DEFAULT_LAYOUT
 config PROSPECTOR_MULTI_KEYBOARD
     bool "Support multiple keyboards"
     default y
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Support receiving status from multiple keyboards simultaneously.
 
@@ -286,7 +311,7 @@ config PROSPECTOR_MAX_LAYERS
     int "Maximum number of layers to display"
     range 4 10
     default 7
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Maximum number of layers to display in the layer status widget (layers 0 to N-1).
       Default is 7 layers (0-6). For 10-layer support set to 10 (0-9).
@@ -297,7 +322,7 @@ config PROSPECTOR_MAX_LAYERS
 config PROSPECTOR_LAYER_SLIDE_DEFAULT
     bool "Enable layer slide display mode by default"
     default n
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Enable slide animation mode for layer display by default.
       In slide mode, the active layer slides to the center position with animation.
@@ -309,7 +334,7 @@ config PROSPECTOR_SCANNER_TIMEOUT_MS
     int "Scanner timeout in milliseconds (0 to disable)"
     range 0 600000
     default 480000
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Time in milliseconds to wait before considering a keyboard as lost.
       Default is 480000ms (8 minutes) - should be longer than keyboard idle interval.
@@ -320,7 +345,7 @@ config PROSPECTOR_SCANNER_MAIN_LOOP_INTERVAL_MS
     int "Main loop timer interval in milliseconds"
     range 50 500
     default 150
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Main loop timer interval for UI updates and message processing.
       Lower values provide more responsive UI but use more CPU power.
@@ -337,7 +362,7 @@ config PROSPECTOR_SCANNER_TIMEOUT_BRIGHTNESS
     int "Display brightness during timeout (percentage)"
     range 1 50
     default 1
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Display brightness percentage when scanner times out (no keyboard reception).
       Low brightness saves power while maintaining minimal visibility.
@@ -348,7 +373,7 @@ config PROSPECTOR_SCANNER_CHANNEL
     int "Prospector scanner channel number (0-255)"
     range 0 255
     default 0
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Channel number for receiving keyboard advertisements.
       0 = Receive from all keyboards (default, maximum compatibility)
@@ -365,7 +390,7 @@ config PROSPECTOR_SCANNER_IDLE_BRIGHTNESS_MS
     int "Time before dimming display when no keyboard activity"
     range 60000 600000
     default 120000
-    depends on PROSPECTOR_MODE_SCANNER && PROSPECTOR_BATTERY_SUPPORT
+    depends on (PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE) && PROSPECTOR_BATTERY_SUPPORT
     help
       Time in milliseconds before dimming display when keyboard is idle.
       Scanner will reduce brightness when no activity is detected.
@@ -376,7 +401,7 @@ config PROSPECTOR_SCANNER_IDLE_BRIGHTNESS_PERCENT
     int "Display brightness during scanner idle mode"
     range 5 50
     default 20
-    depends on PROSPECTOR_MODE_SCANNER && PROSPECTOR_BATTERY_SUPPORT
+    depends on (PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE) && PROSPECTOR_BATTERY_SUPPORT
     help
       Brightness percentage when scanner detects prolonged keyboard idle.
       Low brightness saves battery while maintaining visibility.
@@ -385,7 +410,7 @@ config PROSPECTOR_SCANNER_IDLE_BRIGHTNESS_PERCENT
 config PROSPECTOR_ADVERTISEMENT_FREQUENCY_DIM
     bool "Enable brightness dimming based on advertisement frequency"
     default y
-    depends on PROSPECTOR_MODE_SCANNER && PROSPECTOR_BATTERY_SUPPORT
+    depends on (PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE) && PROSPECTOR_BATTERY_SUPPORT
     help
       Automatically dim display when keyboard advertisement frequency drops below 1Hz.
       This provides immediate response to keyboard idle state changes.
@@ -415,7 +440,7 @@ config PROSPECTOR_BRIGHTNESS_FADE_DURATION_MS
     int "Brightness fade duration in milliseconds"
     range 100 5000
     default 1000
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Duration for smooth brightness transitions in milliseconds.
       Default is 1000ms (1 second). Range is 100ms to 5 seconds.
@@ -425,7 +450,7 @@ config PROSPECTOR_BRIGHTNESS_FADE_STEPS
     int "Number of brightness fade steps"
     range 5 50
     default 10
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Number of intermediate steps for brightness fade transitions.
       More steps = smoother fade but more CPU usage.
@@ -435,7 +460,7 @@ config PROSPECTOR_BRIGHTNESS_FADE_STEPS
 config PROSPECTOR_USE_AMBIENT_LIGHT_SENSOR
     bool "Enable ambient light sensor for automatic brightness"
     default y
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Enable APDS9960 ambient light sensor for automatic brightness adjustment.
       When enabled, uses direct I2C polling for sensor readings (no interrupt pin required).
@@ -522,7 +547,7 @@ config PROSPECTOR_FIXED_BRIGHTNESS
     range 10 100
     default 65 if PROSPECTOR_BATTERY_SUPPORT
     default 80
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Fixed brightness level when ambient light sensor is disabled.
       Also used as fallback brightness when ALS sensor fails.
@@ -535,7 +560,7 @@ config PROSPECTOR_FIXED_BRIGHTNESS_BATTERY
     int "Fixed brightness percentage when on battery power (ALS disabled)"
     range 0 100
     default 0
-    depends on PROSPECTOR_MODE_SCANNER && PROSPECTOR_BATTERY_SUPPORT
+    depends on (PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE) && PROSPECTOR_BATTERY_SUPPORT
     help
       Fixed brightness when running on battery power and ALS is disabled (0=disabled, 10-100%).
       Set to 0 to use PROSPECTOR_FIXED_BRIGHTNESS setting instead.
@@ -546,7 +571,7 @@ config PROSPECTOR_FIXED_BRIGHTNESS_USB
     int "Fixed brightness percentage when on USB power (ALS disabled)"
     range 0 100
     default 0
-    depends on PROSPECTOR_MODE_SCANNER && PROSPECTOR_BATTERY_SUPPORT
+    depends on (PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE) && PROSPECTOR_BATTERY_SUPPORT
     help
       Fixed brightness when running on USB power and ALS is disabled (0=disabled, 10-100%).
       Set to 0 to use PROSPECTOR_FIXED_BRIGHTNESS setting instead.
@@ -557,7 +582,7 @@ config PROSPECTOR_FIXED_BRIGHTNESS_USB
 config PROSPECTOR_BATTERY_SUPPORT
     bool "Enable scanner battery operation support"
     default n
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     select ZMK_BATTERY_REPORTING
     help
       Enable battery operation for Prospector scanner device.
@@ -667,7 +692,7 @@ config ZMK_STATUS_ADV_WMP_DECAY_TIMEOUT_SECONDS
 config PROSPECTOR_DEBUG_WIDGET
     bool "Enable debug widget for diagnostics"
     default n
-    depends on PROSPECTOR_MODE_SCANNER
+    depends on PROSPECTOR_MODE_SCANNER || PROSPECTOR_MODE_DONGLE
     help
       Enable debug status widget for diagnostics and troubleshooting.
       Shows sensor status, battery monitoring info, and system debug messages.

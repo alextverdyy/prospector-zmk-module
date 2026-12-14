@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <lvgl.h>
 
-#define KM_LAYER_COUNT 7
+#define KM_LAYER_COUNT 8
 #define KM_KEY_COUNT 38
 
 enum km_key_kind {
@@ -27,7 +27,7 @@ struct km_key_entry {
 };
 
 static const char *const km_layer_names[KM_LAYER_COUNT] = {
-    "BASE", "NAV", "FN", "NUM", "SYM", "MOUS", "SYS"
+    "BASE", "GAME", "NAV", "FN", "NUM", "SYM", "MOUS", "SYS"
 };
 
 static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
@@ -70,6 +70,47 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { "SHF\nRPT", 2, 0x08 }, /* 34 */
         { LV_SYMBOL_NEW_LINE "\nFN", 3, 0x00 }, /* 35 */
         { LV_SYMBOL_BACKSPACE "\nSYM", 3, 0x00 }, /* 36 */
+        { "NUM", 3, 0x00 }, /* 37 */
+    },
+    /* GAME */
+    {
+        { "Q", 0, 0x00 }, /* 0 */
+        { "W", 0, 0x00 }, /* 1 */
+        { "E", 0, 0x00 }, /* 2 */
+        { "R", 0, 0x00 }, /* 3 */
+        { "T", 0, 0x00 }, /* 4 */
+        { "Y", 0, 0x00 }, /* 5 */
+        { "U", 0, 0x00 }, /* 6 */
+        { "I", 0, 0x00 }, /* 7 */
+        { "O", 0, 0x00 }, /* 8 */
+        { "P", 0, 0x00 }, /* 9 */
+        { "A", 0, 0x00 }, /* 10 */
+        { "S", 0, 0x00 }, /* 11 */
+        { "D", 0, 0x00 }, /* 12 */
+        { "F", 0, 0x00 }, /* 13 */
+        { "G", 0, 0x00 }, /* 14 */
+        { "H", 0, 0x00 }, /* 15 */
+        { "J", 0, 0x00 }, /* 16 */
+        { "K", 0, 0x00 }, /* 17 */
+        { "L", 0, 0x00 }, /* 18 */
+        { ";", 0, 0x00 }, /* 19 */
+        { "EXIT", 3, 0x00 }, /* 20 */
+        { "Z", 0, 0x00 }, /* 21 */
+        { "X", 0, 0x00 }, /* 22 */
+        { "C", 0, 0x00 }, /* 23 */
+        { "V", 0, 0x00 }, /* 24 */
+        { "B", 0, 0x00 }, /* 25 */
+        { "N", 0, 0x00 }, /* 26 */
+        { "M", 0, 0x00 }, /* 27 */
+        { ",", 0, 0x00 }, /* 28 */
+        { ".", 0, 0x00 }, /* 29 */
+        { "/", 0, 0x00 }, /* 30 */
+        { "TB", 4, 0x00 }, /* 31 */
+        { "ESC", 4, 0x00 }, /* 32 */
+        { "SPC", 0, 0x00 }, /* 33 */
+        { "SHF", 2, 0x08 }, /* 34 */
+        { "CTL", 2, 0x01 }, /* 35 */
+        { "ALT", 2, 0x02 }, /* 36 */
         { "NUM", 3, 0x00 }, /* 37 */
     },
     /* NAV */
@@ -296,7 +337,7 @@ static const struct km_key_entry km_layers[KM_LAYER_COUNT][KM_KEY_COUNT] = {
         { LV_SYMBOL_UPLOAD, 4, 0x00 }, /* 14 */
         { LV_SYMBOL_UPLOAD, 4, 0x00 }, /* 15 */
         { ".", 1, 0x00 }, /* 16 */
-        { ".", 1, 0x00 }, /* 17 */
+        { "GAME", 3, 0x00 }, /* 17 */
         { ".", 1, 0x00 }, /* 18 */
         { ".", 1, 0x00 }, /* 19 */
         { "^S", 4, 0x00 }, /* 20 */
